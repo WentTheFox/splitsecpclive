@@ -15,7 +15,7 @@ pub const DEFAULT_DATABASE: &str = "host=/run/postgresql user=splitsecpclive dbn
 pub const MAX_PASSWORD: usize = 16;
 
 /// Nothing easy to confuse, as it is typed by hand into the game.
-const ALPHABET: &[u8] = b"abcdefghjkmnpqrstuvwxyz23456789";
+const ALPHABET: &[u8] = b"abcdefghjkmnpqrstuvwxyz23456789!#$%&+=?@*.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Account {
@@ -65,7 +65,7 @@ pub trait Accounts: Send + Sync {
     }
 }
 
-/// The names the game may create accounts under: 3 to 16 of a safe subset.
+/// The names the game may create accounts under: 1 to 16 of a safe subset.
 pub fn valid_name(name: &str) -> bool {
     const RESERVED: [&str; 8] = [
         "guest",
@@ -77,10 +77,10 @@ pub fn valid_name(name: &str) -> bool {
         "quazal",
         "moderator",
     ];
-    (3..=16).contains(&name.len())
+    (1..=16).contains(&name.len())
         && name
             .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b" _.-".contains(&b))
+            .all(|b| b.is_ascii_alphanumeric() || b" _-".contains(&b))
         && name.starts_with(|c: char| c.is_ascii_alphanumeric())
         && !name.ends_with(' ')
         && !name.contains("  ")
@@ -140,6 +140,11 @@ impl Database {
              ON CONFLICT (pid) DO UPDATE SET kerberos_key = excluded.kerberos_key",
             &[&pid, &name, &&account.key[..]],
         )?;
+        // Whoever is signed in with the old password is signed out.
+        transaction.execute(
+            "SELECT pg_notify('passwords', $1::text)",
+            &[&pid.to_string()],
+        )?;
         transaction.commit()?;
         Ok(account)
     }
@@ -184,23 +189,38 @@ impl Database {
     }
 }
 
-/// Calls `changed` with every stored block, now and whenever the database says
-/// they changed. Blocks on its own connection; returns when that fails.
-pub fn watch_blocks(url: &str, mut changed: impl FnMut(Vec<(u32, u32)>)) -> Result<(), String> {
+/// A change made outside this server, which it hears of from the database.
+pub enum Change {
+    /// All blocks, after one changed (and once at the start).
+    Blocks(Vec<(u32, u32)>),
+    /// This PID got a new password on the website or the command line. A change
+    /// the game makes itself is not announced: it stays signed in.
+    Password(u32),
+}
+
+/// Passes on changes for as long as the database connection lasts.
+pub fn watch(url: &str, mut changed: impl FnMut(Change)) -> Result<(), String> {
     let database = Database::connect(url).map_err(|e| e.to_string())?;
     let mut listener = Client::connect(url, NoTls).map_err(|e| e.to_string())?;
     listener
-        .batch_execute("LISTEN blocks")
+        .batch_execute("LISTEN blocks; LISTEN passwords")
         .map_err(|e| e.to_string())?;
+    // Read after listening, so that no change falls between the two.
+    changed(Change::Blocks(database.blocks()?));
     loop {
-        // Read after listening, so that no change falls between the two.
-        changed(database.blocks()?);
         let mut notifications = listener.notifications();
         let mut waiting = notifications.blocking_iter();
-        waiting
+        let notification = waiting
             .next()
             .map_err(|e| e.to_string())?
             .ok_or("the database closed the connection")?;
+        if notification.channel() == "passwords" {
+            if let Ok(pid) = notification.payload().parse() {
+                changed(Change::Password(pid));
+            }
+        } else {
+            changed(Change::Blocks(database.blocks()?));
+        }
     }
 }
 
@@ -387,7 +407,11 @@ mod tests {
     fn block_changes_are_announced() {
         let (sender, seen) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            watch_blocks(&test_database(), |blocks| drop(sender.send(blocks)))
+            watch(&test_database(), |change| {
+                if let Change::Blocks(blocks) = change {
+                    drop(sender.send(blocks));
+                }
+            })
         });
         let wait = std::time::Duration::from_secs(5);
         let pair = (2_000_000_003, 2_000_000_004);
@@ -403,17 +427,40 @@ mod tests {
         until(false);
     }
     #[test]
+    #[ignore]
+    fn a_password_set_on_the_command_line_is_announced() {
+        let (sender, seen) = std::sync::mpsc::channel();
+        std::thread::spawn(move || watch(&test_database(), |change| drop(sender.send(change))));
+        let wait = std::time::Duration::from_secs(5);
+        // The blocks read at the start: now it is listening.
+        seen.recv_timeout(wait).unwrap();
+        let database = Database::connect(&test_database()).unwrap();
+        let account = database.set_password("zz announced", "first").unwrap();
+        loop {
+            if let Change::Password(pid) = seen.recv_timeout(wait).unwrap() {
+                if pid == account.pid {
+                    break;
+                }
+            }
+        }
+    }
+
+    #[test]
     fn names_the_game_may_register() {
-        for name in ["Fox", "Went The Fox", "racer-A1B", "a.b_c"] {
+        for name in ["Fox", "Went The Fox", "racer-A1B", "a-b_c", "x"] {
             assert!(valid_name(name), "{name}");
         }
         for name in [
-            "ab",
+            "",
             "Guest",
             " fox",
             "fox ",
             "a  b",
             "seventeen letters",
+            // These turn the game's name field into asterisks.
+            "a.b",
+            "a@b",
+            "a*b",
             "f\u{f6}x",
         ] {
             assert!(!valid_name(name), "{name}");

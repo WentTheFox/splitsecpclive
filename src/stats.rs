@@ -7,12 +7,13 @@ use std::thread;
 
 use postgres::{Client, NoTls};
 
-/// What is going on at the moment.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+/// What is going on at the moment, by the PIDs involved. Game accounts linked to
+/// one website account are counted as one player.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Now {
-    pub players: usize,
+    pub players: Vec<u32>,
     pub lobbies: usize,
-    pub lobby_players: usize,
+    pub lobby_players: Vec<u32>,
 }
 
 #[derive(Debug)]
@@ -52,9 +53,9 @@ pub fn now(now: Now, last_lobby: u32) {
         return;
     };
     let mut last = recorder.last.lock().expect("statistics lock");
-    if *last != (Some(now), last_lobby) {
+    if last.0.as_ref() != Some(&now) || last.1 != last_lobby {
         let opened = last_lobby.saturating_sub(last.1);
-        *last = (Some(now), last_lobby);
+        *last = (Some(now.clone()), last_lobby);
         let _ = recorder.events.send(Event::Now(now, opened));
     }
 }
@@ -80,6 +81,12 @@ fn number(value: usize) -> i32 {
     i32::try_from(value).unwrap_or(i32::MAX)
 }
 
+fn pids(pids: &[u32]) -> Vec<i32> {
+    pids.iter()
+        .map(|&pid| i32::try_from(pid).unwrap_or(i32::MAX))
+        .collect()
+}
+
 fn store(client: &mut Client, event: &Event) -> Result<(), postgres::Error> {
     match *event {
         Event::SignIn(pid) => {
@@ -99,16 +106,28 @@ fn store(client: &mut Client, event: &Event) -> Result<(), postgres::Error> {
                 &[],
             )?;
         }
-        Event::Now(now, opened) => {
-            let (players, lobbies) = (number(now.players), number(now.lobbies));
-            let lobby_players = number(now.lobby_players);
-            client.execute(
-                "INSERT INTO server_now (id, players, lobbies, lobby_players)
-                 VALUES (1, $1, $2, $3)
-                 ON CONFLICT (id) DO UPDATE SET players = excluded.players,
-                     lobbies = excluded.lobbies, lobby_players = excluded.lobby_players",
-                &[&players, &lobbies, &lobby_players],
-            )?;
+        Event::Now(ref now, opened) => {
+            // A player is a website account, or a game account not linked to one.
+            let (players, lobby_players) = (pids(&now.players), pids(&now.lobby_players));
+            let players: i32 = client
+                .query_one(
+                    "WITH counted AS (
+                         SELECT
+                             (SELECT count(DISTINCT coalesce(a.user_id, -p.pid::bigint))
+                              FROM unnest($1::integer[]) AS p(pid)
+                              LEFT JOIN accounts a ON a.pid = p.pid)::integer AS players,
+                             (SELECT count(DISTINCT coalesce(a.user_id, -p.pid::bigint))
+                              FROM unnest($3::integer[]) AS p(pid)
+                              LEFT JOIN accounts a ON a.pid = p.pid)::integer AS lobby_players
+                     )
+                     INSERT INTO server_now (id, players, lobbies, lobby_players)
+                     SELECT 1, players, $2, lobby_players FROM counted
+                     ON CONFLICT (id) DO UPDATE SET players = excluded.players,
+                         lobbies = excluded.lobbies, lobby_players = excluded.lobby_players
+                     RETURNING players",
+                    &[&players, &number(now.lobbies), &lobby_players],
+                )?
+                .get(0);
             let opened = i32::try_from(opened).unwrap_or(i32::MAX);
             if players > 0 || opened > 0 {
                 client.execute(
@@ -139,16 +158,26 @@ mod tests {
         client
             .batch_execute("BEGIN; DELETE FROM daily_stats; DELETE FROM daily_players")
             .unwrap();
-        let now = |players| Now {
-            players,
+        let now = |players: &[u32]| Now {
+            players: players.to_vec(),
             lobbies: 1,
-            lobby_players: players,
+            lobby_players: players.to_vec(),
         };
+        // Two game accounts of one website account, and one of nobody's.
+        client
+            .batch_execute(
+                "INSERT INTO users (id, name, email, password)
+                     VALUES (9000001, 'stats test', 'stats@example.test', 'x');
+                 INSERT INTO accounts (pid, username, kerberos_key, user_id)
+                     VALUES (9000001, 'stats one', '\\x00', 9000001),
+                            (9000002, 'stats two', '\\x00', 9000001)",
+            )
+            .unwrap();
         for event in [
             Event::SignIn(7),
             Event::SignIn(7),
-            Event::Now(now(3), 2),
-            Event::Now(now(1), 1),
+            Event::Now(now(&[9000001, 9000002, 8, 9]), 2),
+            Event::Now(now(&[8]), 1),
         ] {
             store(&mut client, &event).unwrap();
         }

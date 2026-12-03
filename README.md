@@ -7,7 +7,7 @@
 
 This is an unofficial community project, not affiliated with or endorsed by Disney or Black Rock Studio.
 
-The website's public `/statistics` page shows players and lobbies at the moment and daily totals for 30 days, without names. The game server records them (`src/stats.rs`).
+The website's public `/statistics` page shows players and lobbies at the moment and daily totals for 30 days, without names. Game accounts linked to one website account count as one player. The game server records them (`src/stats.rs`).
 
 Website accounts can turn on two-factor sign-in with an authenticator app (`/security`), with recovery codes; it does not apply to signing in to the game. The authenticator secret is encrypted with `APP_KEY`, so changing that key breaks it.
 
@@ -15,7 +15,7 @@ Passkeys, added on the same page, sign in to the website without a password (and
 
 The web app links OpenSSL, so build it on Linux (on Windows, in WSL) with the OpenSSL development package installed.
 
-The landing page video is made from a race recording with `python3 -I web/scripts/landing_video.py RECORDING web/resources/video` (needs ffmpeg).
+The landing page video is made from a race recording with `python3 -I web/scripts/landing_video.py RECORDING web/resources/video START-END...` (needs ffmpeg).
 
 ## How it works
 
@@ -27,23 +27,11 @@ Split/Second ──UDP──> server (127.0.0.1:31120)
 Split/Second ──UDP──> relay (127.0.0.1:31120) ──UDP──> server (anywhere)
 ```
 
-## Playing without downloading anything
+## Connecting your game
 
-An unmodified game can go online on `splitsecpclive.went.tf` with one line in your hosts file, which points the name the game looks for at that server:
-
-```
-168.119.255.17 splitsecpclive.quazal.net
-```
-
-The hosts file is `C:\Windows\System32\drivers\etc\hosts` on Windows (edit it as administrator) and `/etc/hosts` on Linux (for Proton too). A hosts file takes only an IP address, so if this stops working, check the server's current one with `nslookup splitsecpclive.went.tf` and update the line. Remove the line to go back, and before using the desktop app or a server of your own. Restart the game after changing it.
-
-A race between two computers on one network has been finished this way; between networks it has not been tried. The app adds one thing the hosts entry does not: it reconnects when your network changes.
-
-Without administrator rights on the computer: if your router or a DNS server on your network (such as Pi-hole or AdGuard Home) lets you add records, point `splitsecpclive.quazal.net` at the same address there instead. This has not been tried.
+[How to connect](web/resources/content/connect.md): the desktop app, a hosts file line or your own DNS server. The website's front page shows the same file, so edit it there. A race between two computers on one network has been finished with the hosts line; between networks it has not been tried, and the DNS way has not been tried.
 
 ## Desktop app
-
-Download it from the [releases](https://github.com/WentTheFox/splitsecpclive/releases) (Windows `.exe`, or Linux `.tar.gz`); the builds are unsigned, so Windows may warn.
 
 `desktop/` is a tray app for players: it runs the relay to `splitsecpclive.went.tf`, so an unmodified game goes online there. Build it with `cargo build --release` in that folder. The first start copies it into your user folders, adds menu entries and starts it with your computer; the tray menu can switch that off and quit. `--stop` and `--uninstall` do what they say (for desktops without a tray). Another server can be set in its settings file (`~/.config/splitsecpclive/settings`, `%APPDATA%\splitsecpclive\settings` on Windows).
 

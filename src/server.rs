@@ -107,6 +107,8 @@ pub struct Config {
     /// Encrypts the part of a ticket only the server reads.
     pub ticket_key: [u8; 16],
     pub matchmaking: Mutex<Matchmaking>,
+    /// PIDs whose password changed, for the secure server to sign out.
+    pub signed_out: Mutex<Vec<u32>>,
     /// Tell players about joins and departures. The layout is unverified.
     pub notifications: bool,
     /// Let the game create accounts by itself.
@@ -415,7 +417,12 @@ impl Server {
             lobbies.report_gauges();
             let (open, lobby_players, last_lobby) = lobbies.totals();
             let now = stats::Now {
-                players: signed_in.len(),
+                players: {
+                    // Sorted, so that unchanged numbers are not written again.
+                    let mut players: Vec<u32> = signed_in.into_iter().collect();
+                    players.sort_unstable();
+                    players
+                },
                 lobbies: open,
                 lobby_players,
             };
@@ -510,6 +517,43 @@ impl Server {
         self.send_notices();
     }
 
+    /// Ends the connections of players whose password was changed elsewhere,
+    /// as if they had signed in again.
+    fn sign_out_changed_passwords(&mut self) {
+        let pids = std::mem::take(&mut *self.config.signed_out.lock().expect("sign-out lock"));
+        let old: Vec<_> = self
+            .connections
+            .iter()
+            .filter(|(_, c)| c.pid.is_some_and(|pid| pids.contains(&pid)))
+            .map(|(&key, _)| key)
+            .collect();
+        for key in old {
+            log_info!("A password changed: connection ended");
+            metrics::count("splitsecpc_connections_ended_total", "reason=\"password\"");
+            self.end_connection(key);
+        }
+    }
+
+    /// Drops a connection whose game may still be running, and tells it so.
+    /// Only forgetting it leaves that game looking signed in.
+    fn end_connection(&mut self, key: (SocketAddr, u8)) {
+        if let Some(connection) = self.connections.get(&key) {
+            let goodbye = Packet {
+                kind: TYPE_DISCONNECT,
+                sequence: connection.sequence.wrapping_add(1),
+                session: connection.session,
+                ..reply_to(
+                    &connection.template,
+                    FLAG_NEED_ACK,
+                    connection.client_signature,
+                    Vec::new(),
+                )
+            };
+            self.outbox.push((key.0, goodbye.encode()));
+        }
+        self.drop_connection(key);
+    }
+
     fn send_notices(&mut self) {
         let notices = self.lobbies().take_notices();
         if !self.config.notifications {
@@ -530,6 +574,9 @@ impl Server {
     /// Resends what was not acknowledged, pings silent clients and drops dead
     /// ones. Returns the datagrams to send.
     pub fn tick(&mut self, now: Instant) -> Vec<(SocketAddr, Vec<u8>)> {
+        if self.service == Service::Secure {
+            self.sign_out_changed_passwords();
+        }
         let mut dead = Vec::new();
         for (&key, connection) in &mut self.connections {
             let idle = now.saturating_duration_since(connection.last_seen);
@@ -651,7 +698,7 @@ impl Server {
                 .collect();
             for other in old {
                 metrics::count("splitsecpc_connections_ended_total", "reason=\"replaced\"");
-                self.drop_connection(other);
+                self.end_connection(other);
             }
         }
         // A game that was closed without leaving connects again from the same
@@ -1369,17 +1416,23 @@ pub fn run(listen: &str, database: &str, public_address: &str) -> io::Result<()>
         secure_port: address.port(),
         ticket_key,
         matchmaking: Mutex::new(matchmaking),
+        signed_out: Mutex::default(),
         notifications: switched_on("SPLITSECPC_NOTIFICATIONS"),
         open_registration: switched_on("SPLITSECPC_OPEN_REGISTRATION"),
     });
     let (watched, url) = (Arc::clone(&config), database.to_string());
     thread::spawn(move || loop {
-        let result = accounts::watch_blocks(&url, |blocks| {
-            let mut lobbies = watched.matchmaking.lock().expect("lobby lock");
-            lobbies.replace_blocks(blocks);
+        let result = accounts::watch(&url, |change| match change {
+            accounts::Change::Blocks(blocks) => {
+                let mut lobbies = watched.matchmaking.lock().expect("lobby lock");
+                lobbies.replace_blocks(blocks);
+            }
+            accounts::Change::Password(pid) => {
+                watched.signed_out.lock().expect("sign-out lock").push(pid);
+            }
         });
         if let Err(error) = result {
-            log_warn!("Blocks: no longer watching the database: {error}");
+            log_warn!("No longer watching the database for changes: {error}");
         }
         // Only reached when the connection failed: wait before trying again.
         thread::sleep(Duration::from_secs(5));
@@ -1501,6 +1554,7 @@ mod tests {
             secure_port: 31121,
             ticket_key: [7; 16],
             matchmaking: Mutex::default(),
+            signed_out: Mutex::default(),
             notifications: false,
             open_registration: false,
         })
@@ -1685,6 +1739,25 @@ mod tests {
         assert_eq!(player, create("Fox").error(ERROR_ACCESS_DENIED));
         assert_eq!(parse_hash("0102"), None);
         assert_eq!(parse_hash(&"0a".repeat(16)), Some([10; 16]));
+    }
+
+    #[test]
+    fn a_changed_password_ends_that_players_connection() {
+        let config = config();
+        let mut auth = Server::new(Service::Authentication, Arc::clone(&config));
+        auth.handle(peer(), &packet(TYPE_CONNECT, 1, vec![9; 4]), [0; 4]);
+        let mut secure = Server::new(Service::Secure, Arc::clone(&config));
+        secure.connections = std::mem::take(&mut auth.connections);
+        secure.connections.values_mut().next().unwrap().pid = Some(1000);
+
+        config.signed_out.lock().unwrap().push(1001);
+        secure.tick(Instant::now());
+        assert_eq!(secure.connections.len(), 1, "somebody else's password");
+        config.signed_out.lock().unwrap().push(1000);
+        let sent = secure.tick(Instant::now());
+        assert!(secure.connections.is_empty());
+        let goodbye = Packet::parse(&sent[0].1).unwrap();
+        assert_eq!(goodbye.kind, TYPE_DISCONNECT);
     }
 
     #[test]

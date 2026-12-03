@@ -33,8 +33,9 @@ export default function ClaimByKeyFile({ steamId: linked }: { steamId: string })
     return (
         <form onSubmit={(event) => void submit(event)}>
             <p className="small text-secondary">
-                Back on Air keeps your account in <code>splitsecond-online.key</code> in the game folder. The file stays
-                in your browser: only what is derived from it is sent.
+                <a href="https://github.com/xenophobentx/back-on-air">Back on Air</a> keeps your account in{' '}
+                <code>splitsecond-online.key</code> in the game folder. The file stays in your browser: only what is
+                derived from it is sent.
             </p>
             <Field label="Key file" name="key_file" type="file" required />
             <Field

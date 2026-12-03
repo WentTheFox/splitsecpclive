@@ -36,9 +36,15 @@ export default function Dashboard({ accounts, blocks, steamId }: Props) {
                     <p className="mb-1">
                         Game password for <strong>{gamePassword.account}</strong>:
                     </p>
-                    <p className="fs-4 font-monospace user-select-all mb-1">{gamePassword.password}</p>
+                    {/* Gaps are margins, not characters, so that a copy of the password has none. */}
+                    <p className="fs-4 font-monospace user-select-all d-flex flex-wrap column-gap-3 mb-1">
+                        {gamePassword.password.match(/.{1,4}/g)?.map((group, index) => (
+                            <span key={index}>{group}</span>
+                        ))}
+                    </p>
                     <p className="small mb-0">
-                        Type it into the game now. It is not shown again, but you can get a new one.
+                        Type it into the game now, <strong>without spaces</strong>: the gaps only make it easier to
+                        read. It is not shown again, but you can get a new one.
                     </p>
                 </Alert>
             )}

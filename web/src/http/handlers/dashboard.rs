@@ -132,7 +132,7 @@ fn show_password(username: &str, password: String) -> Redirect {
 pub async fn create(user: Authenticated<User>, Valid(form): Valid<NewAccount>) -> laravel::Result<Redirect> {
     let (user_id, username) = (user.id as i64, form.username);
     if !game::valid_name(&username) {
-        invalid!(username => "Use 3 to 16 letters, digits, spaces, dots, dashes or underscores.");
+        invalid!(username => "Use 1 to 16 letters, digits, spaces, dashes or underscores.");
     }
     if owned(user_id).await? >= MAX_ACCOUNTS {
         invalid!(username => "You already have the most game accounts one user may hold.");
@@ -250,6 +250,11 @@ pub async fn reset_password(user: Authenticated<User>, Valid(form): Valid<Reset>
     let key = key_for(password.clone(), pid).await?;
     db::query!("UPDATE accounts SET kerberos_key = {key} WHERE pid = {pid} AND user_id = {user_id}")
         .update()
+        .await?;
+    // The game server ends whatever is signed in with the old password.
+    let changed = pid.to_string();
+    db::query!("SELECT pg_notify('passwords', {changed})")
+        .statement()
         .await?;
 
     Ok(show_password(&username, password))

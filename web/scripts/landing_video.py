@@ -1,17 +1,22 @@
-"""Cuts the loudest sections of a race recording into the landing page loop.
+"""Cuts chosen sections of a race recording into the landing page loop.
 
-Usage (in WSL): python3 -I landing_video.py RECORDING OUTPUT_DIR
-Encodes like WentTheNuxt's muted intro video: 240p, 20 fps, about 150 kbit/s.
+Usage (in WSL): python3 -I landing_video.py RECORDING OUTPUT_DIR START-END...
+(seconds into the recording). Encodes like WentTheNuxt's muted intro video: 240p,
+20 fps, with a slight blur so that it compresses well.
+
+The current loop: the start, the wrecks and explosions, and the finish:
+5.5-11 52-57.5 128.5-138 160-163.5 185-193 211-220
 """
 
 import os
-import re
 import subprocess
 import sys
 import tempfile
 
 SOURCE, OUT = sys.argv[1], sys.argv[2]
-WANTED = 48  # seconds of loop
+SECTIONS = [tuple(map(float, section.split("-"))) for section in sys.argv[3:]]
+if not SECTIONS:
+    sys.exit(__doc__)
 
 
 def run(*args):
@@ -20,43 +25,11 @@ def run(*args):
     ).stderr
 
 
-# Loudness per second.
-log = run("-nostats", "-i", SOURCE, "-vn", "-af", "ebur128", "-f", "null", "-")
-totals = {}
-for t, m in re.findall(r" t: *([\d.]+) .*? M: *(-?[\d.]+)", log):
-    totals.setdefault(int(float(t)), []).append(float(m))
-level = [sum(v) / len(v) for _, v in sorted(totals.items())]
-
-# The race is where it is not menu-quiet.
-loud = [t for t, v in enumerate(level) if v > -15]
-first, last = loud[0] + 3, loud[-1]
-smooth = {t: sum(level[t - 1 : t + 2]) / 3 for t in range(first, last)}
-limit = sorted(smooth.values())[int(len(smooth) * 0.65)]
-
-# Sustained loud runs of at least 4 s, longest first until there is enough.
-runs, start = [], None
-for t in range(first, last + 1):
-    if smooth.get(t, -99) >= limit:
-        start = t if start is None else start
-    elif start is not None:
-        if t - start >= 4:
-            runs.append((t - start, sum(level[start:t]) / (t - start), start))
-        start = None
-picked, total = [], 0
-for length, _, start in sorted(runs, reverse=True):
-    if total >= WANTED:
-        break
-    length = min(length, 10)
-    picked.append((start, length))
-    total += length
-picked.sort()
-print("sections (start+length):", " ".join(f"{s}+{n}" for s, n in picked), f"= {total} s")
-
 inputs, chains = [], ""
-for i, (start, length) in enumerate(picked):
-    inputs += ["-ss", str(start), "-t", str(length), "-i", SOURCE]
+for i, (start, end) in enumerate(SECTIONS):
+    inputs += ["-ss", str(start), "-t", str(end - start), "-i", SOURCE]
     chains += f"[{i}:v]scale=422:240:force_original_aspect_ratio=increase,crop=422:240,fps=20,gblur=sigma=0.9,setsar=1[v{i}];"
-chains += "".join(f"[v{i}]" for i in range(len(picked))) + f"concat=n={len(picked)}:v=1:a=0[v]"
+chains += "".join(f"[v{i}]" for i in range(len(SECTIONS))) + f"concat=n={len(SECTIONS)}:v=1:a=0[v]"
 
 os.makedirs(OUT, exist_ok=True)
 common = ["-map_metadata", "-1", "-an", "-pix_fmt", "yuv420p"]
@@ -64,9 +37,9 @@ with tempfile.TemporaryDirectory() as work:
     master = os.path.join(work, "master.mkv")
     run("-y", *inputs, "-filter_complex", chains, "-map", "[v]", "-c:v", "libx264", "-qp", "0", master)
     encoders = {
-        "race.webm": ["-c:v", "libvpx-vp9", "-b:v", "130k", "-deadline", "best", "-cpu-used", "0", "-row-mt", "1",
+        "race.webm": ["-c:v", "libvpx-vp9", "-b:v", "170k", "-deadline", "best", "-cpu-used", "0", "-row-mt", "1",
                       "-g", "200", "-auto-alt-ref", "1", "-lag-in-frames", "25"],
-        "race.mp4": ["-c:v", "libx264", "-preset", "veryslow", "-profile:v", "high", "-b:v", "140k",
+        "race.mp4": ["-c:v", "libx264", "-preset", "veryslow", "-profile:v", "high", "-b:v", "185k",
                      "-movflags", "+faststart"],
     }
     for name, options in encoders.items():

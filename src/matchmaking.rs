@@ -555,9 +555,14 @@ impl Matchmaking {
         }
     }
 
-    /// Open lobbies, players in them, and the ID of the newest lobby.
-    pub fn totals(&self) -> (usize, usize, u32) {
-        let players = self.gatherings.values().map(|g| g.participants.len()).sum();
+    /// Open lobbies, the players in them, and the ID of the newest lobby.
+    pub fn totals(&self) -> (usize, Vec<u32>, u32) {
+        let mut players: Vec<u32> = self
+            .gatherings
+            .values()
+            .flat_map(|g| g.participants.iter().copied())
+            .collect();
+        players.sort_unstable();
         (self.gatherings.len(), players, self.last_id)
     }
 

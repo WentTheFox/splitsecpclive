@@ -25,6 +25,9 @@
     height: 100%;
     object-fit: cover;
     opacity: 0.55;
+    /* Hides the blocks of a 240p source on large screens; scaled so that no soft edge shows. */
+    filter: blur(6px);
+    transform: scale(1.03);
     pointer-events: none;
 }
 
@@ -33,4 +36,43 @@
     --bs-card-bg: rgb(var(--bs-body-bg-rgb) / 55%);
     -webkit-backdrop-filter: blur(14px) saturate(140%);
     backdrop-filter: blur(14px) saturate(140%);
+}
+
+/* resources/content/connect.md, rendered. */
+.connect h2 {
+    font-size: 1rem;
+    margin-top: 1.5rem;
+}
+
+.connect > :first-child {
+    margin-top: 0;
+}
+
+.connect > :last-child {
+    margin-bottom: 0;
+}
+
+.connect details {
+    margin-bottom: 0.5rem;
+}
+
+.connect summary {
+    cursor: pointer;
+}
+
+.connect pre {
+    user-select: all;
+    padding: 0.5rem;
+    border: var(--bs-border-width) solid var(--bs-border-color);
+    border-radius: var(--bs-border-radius);
+}
+
+.connect a[href*='/releases/latest/download/'] {
+    display: inline-block;
+    margin-right: 0.5rem;
+    padding: 0.25rem 0.75rem;
+    border-radius: var(--bs-border-radius-sm);
+    background: #c2410c;
+    color: #fff;
+    text-decoration: none;
 }

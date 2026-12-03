@@ -32,7 +32,9 @@ pub async fn show() -> laravel::Result<Page> {
         .next();
     let days = db::query!(
         "SELECT to_char(d.day, 'YYYY-MM-DD') AS day,
-                (SELECT count(*) FROM daily_players p WHERE p.day = d.day::date) AS players,
+                (SELECT count(DISTINCT coalesce(a.user_id, -p.pid::bigint))
+                 FROM daily_players p LEFT JOIN accounts a ON a.pid = p.pid
+                 WHERE p.day = d.day::date) AS players,
                 coalesce(s.peak_players, 0) AS peak_players,
                 coalesce(s.sign_ins, 0) AS sign_ins,
                 coalesce(s.lobbies, 0) AS lobbies,

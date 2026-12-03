@@ -8,7 +8,7 @@ use md5::{Digest, Md5};
 pub const MAX_PASSWORD: usize = 16;
 
 /// Nothing easy to confuse, as it is typed by hand into the game.
-const ALPHABET: &[u8] = b"abcdefghjkmnpqrstuvwxyz23456789";
+const ALPHABET: &[u8] = b"abcdefghjkmnpqrstuvwxyz23456789!#$%&+=?@*.";
 
 /// The key the server stores for a game password. Slow on purpose.
 pub fn derive_key(password: &str, pid: u32) -> [u8; 16] {
@@ -34,7 +34,7 @@ pub fn generate_password() -> String {
     password
 }
 
-/// 3 to 16 of a safe subset, and not a name that looks official.
+/// 1 to 16 of a safe subset, and not a name that looks official.
 pub fn valid_name(name: &str) -> bool {
     const RESERVED: [&str; 8] = [
         "guest",
@@ -46,8 +46,8 @@ pub fn valid_name(name: &str) -> bool {
         "quazal",
         "moderator",
     ];
-    (3..=16).contains(&name.len())
-        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b" _.-".contains(&b))
+    (1..=16).contains(&name.len())
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b" _-".contains(&b))
         && name.starts_with(|c: char| c.is_ascii_alphanumeric())
         && !name.ends_with(' ')
         && !name.contains("  ")
