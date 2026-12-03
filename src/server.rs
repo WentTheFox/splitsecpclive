@@ -13,6 +13,7 @@ use signal_hook::consts::{SIGINT, SIGTERM};
 
 use crate::accounts::{self, Account, Accounts, Database};
 use crate::crypto::{self, payload_cipher};
+use crate::describe;
 use crate::limits::Buckets;
 use crate::matchmaking::Matchmaking;
 use crate::prudp::*;
@@ -686,6 +687,12 @@ impl Server {
                     hex(&r.parameters)
                 );
                 if answered {
+                    match describe::call(r.protocol, r.method) {
+                        Some(words) if !describe::is_poll(r.protocol, r.method) => {
+                            log_info!("{:?}: PID {} {words}", self.service, pid.unwrap_or(0));
+                        }
+                        _ => {}
+                    }
                     log_debug!("{line}");
                 } else {
                     log_warn!("{line} -- unknown call, answered with an error");
@@ -836,6 +843,7 @@ impl Server {
                         None => {}
                     }
                     self.lobbies().register_stations(pid, stations);
+                    self.lobbies().signed_in_from(pid, peer);
                 }
                 let data = Writer::default().u32(RESULT_OK).u32(pid).string(&url);
                 Some(request.success(&data.0))
@@ -1159,7 +1167,7 @@ pub fn run(listen: &str, database: &str, public_address: &str) -> io::Result<()>
                 "SPLITSECPC_RACE_TUNNEL must be an IPv4 address",
             )
         })?;
-        log_info!("Race tunnel (experimental) on {ip}, from port {RACE_TUNNEL_PORT}");
+        log_info!("Race tunnel on {ip}, from port {RACE_TUNNEL_PORT}");
         matchmaking.race_tunnel = Some(RaceTunnel::new(ip, RACE_TUNNEL_PORT));
     }
     matchmaking.blocks = accounts
@@ -1238,7 +1246,7 @@ pub fn run(listen: &str, database: &str, public_address: &str) -> io::Result<()>
     Ok(())
 }
 
-const STATE_VERSION: u8 = 3;
+const STATE_VERSION: u8 = 4;
 
 /// What is kept in the database between two runs.
 struct SavedState {

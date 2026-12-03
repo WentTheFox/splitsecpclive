@@ -7,7 +7,12 @@
 //! carry the address or data needed to look into it. `info` follows players
 //! around, and `debug` adds every packet.
 
-use std::sync::OnceLock;
+use std::fs::File;
+use std::io::Write;
+use std::sync::{Mutex, OnceLock};
+
+static DEFAULT: OnceLock<Level> = OnceLock::new();
+static FILE: OnceLock<Mutex<File>> = OnceLock::new();
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Level {
@@ -29,12 +34,18 @@ impl Level {
     }
 }
 
-fn chosen(setting: Option<&str>, debug_build: bool) -> Level {
-    setting.and_then(Level::parse).unwrap_or(if debug_build {
-        Level::Debug
-    } else {
-        Level::Warn
-    })
+/// For a program with its own default level and no terminal to write to. Call
+/// before logging anything. `SPLITSECPC_LOG` still wins.
+#[allow(dead_code)]
+pub fn set_up(default: Level, file: Option<File>) {
+    let _ = DEFAULT.set(default);
+    if let Some(file) = file {
+        let _ = FILE.set(Mutex::new(file));
+    }
+}
+
+fn chosen(setting: Option<&str>, default: Level) -> Level {
+    setting.and_then(Level::parse).unwrap_or(default)
 }
 
 pub fn enabled(level: Level) -> bool {
@@ -42,37 +53,54 @@ pub fn enabled(level: Level) -> bool {
     level
         <= *CHOSEN.get_or_init(|| {
             let setting = std::env::var("SPLITSECPC_LOG").ok();
-            chosen(setting.as_deref(), cfg!(debug_assertions))
+            let default = DEFAULT.get().copied().unwrap_or(if cfg!(debug_assertions) {
+                Level::Debug
+            } else {
+                Level::Warn
+            });
+            chosen(setting.as_deref(), default)
         })
 }
 
-/// Errors and warnings go to standard error, the rest to standard output. The
-/// message is only formatted if it is shown.
+pub fn write(level: Level, message: std::fmt::Arguments) {
+    match FILE.get() {
+        Some(file) => {
+            if let Ok(mut file) = file.lock() {
+                // Nowhere to report a failure to.
+                let _ = writeln!(file, "{level:?}: {message}");
+            }
+        }
+        None if level <= Level::Warn => eprintln!("{message}"),
+        None => println!("{message}"),
+    }
+}
+
+/// The message is only formatted if it is shown.
 macro_rules! log_error {
     ($($message:tt)*) => {
         if $crate::logging::enabled($crate::logging::Level::Error) {
-            eprintln!($($message)*)
+            $crate::logging::write($crate::logging::Level::Error, format_args!($($message)*))
         }
     };
 }
 macro_rules! log_warn {
     ($($message:tt)*) => {
         if $crate::logging::enabled($crate::logging::Level::Warn) {
-            eprintln!($($message)*)
+            $crate::logging::write($crate::logging::Level::Warn, format_args!($($message)*))
         }
     };
 }
 macro_rules! log_info {
     ($($message:tt)*) => {
         if $crate::logging::enabled($crate::logging::Level::Info) {
-            println!($($message)*)
+            $crate::logging::write($crate::logging::Level::Info, format_args!($($message)*))
         }
     };
 }
 macro_rules! log_debug {
     ($($message:tt)*) => {
         if $crate::logging::enabled($crate::logging::Level::Debug) {
-            println!($($message)*)
+            $crate::logging::write($crate::logging::Level::Debug, format_args!($($message)*))
         }
     };
 }
@@ -82,11 +110,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn releases_are_quiet_unless_asked() {
-        assert_eq!(chosen(None, false), Level::Warn);
-        assert_eq!(chosen(None, true), Level::Debug);
-        assert_eq!(chosen(Some("DEBUG"), false), Level::Debug);
-        assert_eq!(chosen(Some("error"), true), Level::Error);
-        assert_eq!(chosen(Some("nonsense"), false), Level::Warn);
+    fn the_setting_beats_the_default() {
+        assert_eq!(chosen(None, Level::Warn), Level::Warn);
+        assert_eq!(chosen(Some("DEBUG"), Level::Warn), Level::Debug);
+        assert_eq!(chosen(Some("error"), Level::Info), Level::Error);
+        assert_eq!(chosen(Some("nonsense"), Level::Info), Level::Info);
     }
 }

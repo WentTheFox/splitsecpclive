@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use crate::describe::{self, Seen};
 use crate::is_transient;
 
 /// A client that hears nothing from either side for this long is forgotten.
@@ -41,6 +42,15 @@ pub fn run(listen: &str, remote: &str) -> io::Result<()> {
     forward(local, remote)
 }
 
+/// One line for each packet that says something.
+fn report(from: &str, datagram: &[u8]) {
+    match describe::datagram(datagram) {
+        Some(Seen::Known(words)) => log_info!("{from}: {words}"),
+        Some(Seen::Unknown(what)) => log_warn!("{from}: unknown {what}"),
+        Some(Seen::Poll) | None => {}
+    }
+}
+
 fn forward(local: UdpSocket, remote: SocketAddr) -> io::Result<()> {
     let local = Arc::new(local);
     let mut sessions: HashMap<SocketAddr, Session> = HashMap::new();
@@ -59,6 +69,7 @@ fn forward(local: UdpSocket, remote: SocketAddr) -> io::Result<()> {
                 entry.insert(open(Arc::clone(&local), client, remote)?)
             }
         };
+        report("Game", &buffer[..length]);
         *session.last_sent.lock().unwrap() = Instant::now();
         if let Err(error) = session.upstream.send(&buffer[..length]) {
             log_warn!("Send to {remote} failed: {error}");
@@ -84,6 +95,7 @@ fn open(local: Arc<UdpSocket>, client: SocketAddr, remote: SocketAddr) -> io::Re
         loop {
             match receiver.recv(&mut buffer) {
                 Ok(length) => {
+                    report("Server", &buffer[..length]);
                     if let Err(error) = local.send_to(&buffer[..length], client) {
                         log_warn!("Send to {client} failed: {error}");
                     }

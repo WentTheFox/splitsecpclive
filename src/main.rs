@@ -3,6 +3,7 @@ mod logging;
 
 mod accounts;
 mod crypto;
+mod describe;
 mod limits;
 mod matchmaking;
 mod prudp;

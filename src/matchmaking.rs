@@ -7,7 +7,7 @@
 //! notification layout are unverified.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 
 use crate::racetunnel::RaceTunnel;
 use crate::rmc::{Reader, Writer};
@@ -278,19 +278,15 @@ impl Matchmaking {
         Some(())
     }
 
+    /// Where a player's connection to the secure server comes from.
+    pub fn signed_in_from(&mut self, pid: u32, address: SocketAddr) {
+        if let Some(tunnel) = &mut self.race_tunnel {
+            tunnel.set_player(pid, address);
+        }
+    }
+
     /// Remembers where a player can be reached, from `Register`.
     pub fn register_stations(&mut self, pid: u32, urls: Vec<String>) {
-        if let Some(tunnel) = &mut self.race_tunnel {
-            let addresses = urls
-                .iter()
-                .filter_map(|url| endpoint(url))
-                .filter_map(|(ip, port)| {
-                    let ip: std::net::IpAddr = ip.parse().ok()?;
-                    Some(std::net::SocketAddr::new(ip, port.parse().ok()?))
-                })
-                .collect();
-            tunnel.set_addresses(pid, addresses);
-        }
         self.stations.insert(pid, urls);
     }
 
@@ -495,6 +491,9 @@ impl Matchmaking {
 
     /// A player left: their gatherings go and their participations end.
     pub fn player_gone(&mut self, pid: u32) {
+        if let Some(tunnel) = &mut self.race_tunnel {
+            tunnel.forget(pid);
+        }
         self.stations.remove(&pid);
         self.tunnelled.remove(&pid);
         self.invitations.retain(|i| i.guest != pid);

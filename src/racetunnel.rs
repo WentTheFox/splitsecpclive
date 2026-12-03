@@ -1,24 +1,35 @@
-//! Experimental: carries the traffic between two players, which they otherwise
-//! send each other directly. Off by default, and meant for testing on a LAN.
+//! Carries the traffic between two players, which they otherwise send each
+//! other directly. For unmodified games; off by default.
 //!
 //! For each player looking at another there is one port: what the viewer sends
 //! there is forwarded to the target, from the port on which the target knows the
-//! viewer. Whether the game works like this is not yet verified: its own
-//! traffic may carry addresses.
+//! viewer. Verified on a LAN only.
 //!
-//! Not safe on a public server: until a player has been heard from, the address
-//! they registered themselves is sent to, and ports are never freed.
+//! Nothing is sent anywhere a player merely claims to be. A player is the IP
+//! address of their signed-in connection to the secure server, which took a
+//! ticket and a handshake to set up: only packets from it are taken, and only it
+//! is sent to.
 
 use std::collections::HashMap;
 use std::io;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
+use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use crate::is_transient;
+use crate::limits::Buckets;
 use crate::rmc::{Reader, Writer};
 
-const MAX_PORTS: usize = 64;
+/// Ports from the first one up. A full lobby of eight takes 56.
+const MAX_PORTS: u16 = 128;
+/// So that one player cannot take them all.
+const MAX_PORTS_EACH: usize = 32;
+/// Per port and second, as the tunnel for patched games allows a player.
+const PACKETS: f64 = 400.0;
+const BYTES: f64 = 65536.0;
+/// How often an idle port looks whether it is still wanted.
+const CHECK: Duration = Duration::from_millis(500);
 
 struct Port {
     socket: UdpSocket,
@@ -26,20 +37,22 @@ struct Port {
     /// Where the viewer was last seen sending from, to this port.
     seen: Option<SocketAddr>,
     packets: u64,
+    packet_limit: Buckets<()>,
+    byte_limit: Buckets<()>,
 }
 
 #[derive(Default)]
 struct Table {
     /// By (viewer, target).
     ports: HashMap<(u32, u32), Port>,
-    /// The addresses each player registered, the first being where to try.
-    addresses: HashMap<u32, Vec<SocketAddr>>,
+    /// Where each player's connection to the secure server comes from.
+    players: HashMap<u32, SocketAddr>,
 }
 
 pub struct RaceTunnel {
     /// The address players are told, and the first port to use.
     ip: Ipv4Addr,
-    next: u16,
+    first: u16,
     table: Arc<Mutex<Table>>,
 }
 
@@ -47,7 +60,7 @@ impl RaceTunnel {
     pub fn new(ip: Ipv4Addr, first_port: u16) -> Self {
         RaceTunnel {
             ip,
-            next: first_port,
+            first: first_port,
             table: Arc::default(),
         }
     }
@@ -56,9 +69,10 @@ impl RaceTunnel {
         self.ip
     }
 
-    pub fn set_addresses(&mut self, pid: u32, addresses: Vec<SocketAddr>) {
+    /// Where `pid` is signed in from. Without it they have no tunnel.
+    pub fn set_player(&mut self, pid: u32, address: SocketAddr) {
         let mut table = self.table.lock().expect("tunnel lock");
-        table.addresses.insert(pid, addresses);
+        table.players.insert(pid, address);
         // They may have moved.
         for (key, port) in &mut table.ports {
             if key.0 == pid {
@@ -67,10 +81,22 @@ impl RaceTunnel {
         }
     }
 
-    /// The ports in use, to reopen with the same numbers after a restart.
+    /// Frees every port to or from a player who has gone.
+    pub fn forget(&mut self, pid: u32) {
+        let mut table = self.table.lock().expect("tunnel lock");
+        table.players.remove(&pid);
+        // Each port's thread then closes it.
+        table.ports.retain(|key, _| key.0 != pid && key.1 != pid);
+    }
+
+    /// The players and the ports in use, to reopen after a restart.
     pub fn save(&self) -> Vec<u8> {
         let table = self.table.lock().expect("tunnel lock");
-        let mut w = Writer::default().u32(table.ports.len() as u32);
+        let mut w = Writer::default().u32(table.players.len() as u32);
+        for (&pid, address) in &table.players {
+            w = w.u32(pid).string(&address.to_string());
+        }
+        w = w.u32(table.ports.len() as u32);
         for (&(viewer, target), port) in &table.ports {
             let seen = port.seen.map(|a| a.to_string()).unwrap_or_default();
             w = w.u32(viewer).u32(target).u16(port.number).string(&seen);
@@ -78,22 +104,20 @@ impl RaceTunnel {
         w.0
     }
 
-    /// Call after the players' addresses have been set.
     pub fn restore(&mut self, data: &[u8]) -> Option<()> {
         let mut r = Reader(data);
         for _ in 0..r.u32()? {
+            let (pid, address) = (r.u32()?, r.string()?.parse().ok()?);
+            self.set_player(pid, address);
+        }
+        for _ in 0..r.u32()? {
             let (viewer, target, number) = (r.u32()?, r.u32()?, r.u16()?);
             let seen = r.string()?.parse().ok();
-            // Opening takes the next number, so ask for the saved one.
-            let next = self.next;
-            self.next = number;
-            let opened = self.open(viewer, target);
-            self.next = next.max(number.saturating_add(1));
-            if let Err(error) = opened {
+            let mut table = self.table.lock().expect("tunnel lock");
+            if let Err(error) = self.bind(&mut table, (viewer, target), number) {
                 log_warn!("Race tunnel: reopening port {number} failed: {error}");
                 continue;
             }
-            let mut table = self.table.lock().expect("tunnel lock");
             table.ports.get_mut(&(viewer, target))?.seen = seen;
         }
         Some(())
@@ -120,52 +144,89 @@ impl RaceTunnel {
         if let Some(port) = table.ports.get(&(viewer, target)) {
             return Ok(port.number);
         }
-        if table.ports.len() >= MAX_PORTS {
-            return Err(io::Error::other("no tunnel port left"));
+        if !table.players.contains_key(&viewer) || !table.players.contains_key(&target) {
+            return Err(io::Error::other("a player is not signed in"));
         }
-        let number = self.next;
+        if table.ports.keys().filter(|key| key.0 == viewer).count() >= MAX_PORTS_EACH {
+            return Err(io::Error::other("a player has too many tunnel ports"));
+        }
+        // A port just freed may not be closed yet: then the next one will do.
+        let end = self.first.saturating_add(MAX_PORTS);
+        for number in self.first..end {
+            if table.ports.values().all(|port| port.number != number)
+                && self.bind(&mut table, (viewer, target), number).is_ok()
+            {
+                log_info!("Race tunnel: port {number} carries PID {viewer} to PID {target}");
+                return Ok(number);
+            }
+        }
+        Err(io::Error::other("no tunnel port left"))
+    }
+
+    fn bind(&self, table: &mut Table, key: (u32, u32), number: u16) -> io::Result<()> {
         let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, number))?;
-        self.next += 1;
+        socket.set_read_timeout(Some(CHECK))?;
         let receiver = socket.try_clone()?;
         table.ports.insert(
-            (viewer, target),
+            key,
             Port {
                 socket,
                 number,
                 seen: None,
                 packets: 0,
+                packet_limit: Buckets::new(PACKETS, PACKETS),
+                byte_limit: Buckets::new(BYTES, BYTES),
             },
         );
-        log_info!("Race tunnel: port {number} carries PID {viewer} to PID {target}");
         let shared = Arc::clone(&self.table);
-        thread::spawn(move || forward(receiver, shared, viewer, target));
-        Ok(number)
+        thread::spawn(move || forward(receiver, shared, key, number));
+        Ok(())
     }
 }
 
-fn forward(socket: UdpSocket, table: Arc<Mutex<Table>>, viewer: u32, target: u32) {
+/// Runs until the port is freed, which closes the socket.
+fn forward(socket: UdpSocket, table: Arc<Mutex<Table>>, key: (u32, u32), number: u16) {
+    let (viewer, target) = key;
     let mut buffer = [0; 65535];
     loop {
-        let (length, from) = match socket.recv_from(&mut buffer) {
+        let received = socket.recv_from(&mut buffer);
+        let mut table = table.lock().expect("tunnel lock");
+        if table
+            .ports
+            .get(&key)
+            .is_none_or(|port| port.number != number)
+        {
+            return;
+        }
+        let (length, from) = match received {
             Ok(received) => received,
-            Err(error) if is_transient(&error) => continue,
+            Err(error)
+                if is_transient(&error)
+                    || matches!(
+                        error.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                    ) =>
+            {
+                continue
+            }
             Err(error) => return log_error!("Race tunnel: receiving failed: {error}"),
         };
-        let mut table = table.lock().expect("tunnel lock");
-        let known = |ip: IpAddr| {
-            table
-                .addresses
-                .get(&viewer)
-                .is_some_and(|all| all.iter().any(|a| a.ip() == ip))
-        };
-        if !known(from.ip()) {
+        if table.players.get(&viewer).map(SocketAddr::ip) != Some(from.ip()) {
             continue;
         }
-        let fallback = table
-            .addresses
-            .get(&target)
-            .and_then(|a| a.first().copied());
-        let Some(back) = table.ports.get_mut(&(target, viewer)) else {
+        let now = Instant::now();
+        let Some(port) = table.ports.get_mut(&key) else {
+            return;
+        };
+        if !port.packet_limit.allow(&(), now) || !port.byte_limit.spend(&(), length as f64, now) {
+            continue;
+        }
+        // Where their game sends from, which need not be the port the server sees.
+        port.seen = Some(from);
+        port.packets += 1;
+        let packets = port.packets;
+        let fallback = table.players.get(&target).copied();
+        let Some(back) = table.ports.get(&(target, viewer)) else {
             continue;
         };
         let Some(destination) = back.seen.or(fallback) else {
@@ -174,15 +235,9 @@ fn forward(socket: UdpSocket, table: Arc<Mutex<Table>>, viewer: u32, target: u32
         if let Err(error) = back.socket.send_to(&buffer[..length], destination) {
             log_warn!("Race tunnel: sending to {destination} failed: {error}");
         }
-        let Some(port) = table.ports.get_mut(&(viewer, target)) else {
-            continue;
-        };
-        port.seen = Some(from);
-        port.packets += 1;
-        if port.packets.is_power_of_two() || port.packets % 1000 == 0 {
+        if packets.is_power_of_two() || packets % 1000 == 0 {
             log_info!(
-                "Race tunnel: {} packets from PID {viewer} ({from}) to PID {target} ({destination})",
-                port.packets
+                "Race tunnel: {packets} packets from PID {viewer} ({from}) to PID {target} ({destination})"
             );
         }
     }
@@ -203,8 +258,8 @@ mod tests {
         };
         let (a, b) = (client(), client());
         let mut tunnel = RaceTunnel::new(Ipv4Addr::LOCALHOST, 41200);
-        tunnel.set_addresses(1, vec![a.local_addr().unwrap()]);
-        tunnel.set_addresses(2, vec![b.local_addr().unwrap()]);
+        tunnel.set_player(1, a.local_addr().unwrap());
+        tunnel.set_player(2, b.local_addr().unwrap());
         let to_b = tunnel.port(1, 2).unwrap();
         let to_a = tunnel.port(2, 1).unwrap();
         assert_ne!(to_a, to_b);
@@ -217,5 +272,27 @@ mod tests {
         b.send_to(b"back", from).unwrap();
         let (length, from) = a.recv_from(&mut buffer).unwrap();
         assert_eq!((&buffer[..length], from.port()), (&b"back"[..], to_b));
+    }
+
+    #[test]
+    fn serves_only_signed_in_players_and_frees_their_ports() {
+        let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_millis(300)))
+            .unwrap();
+        let mut tunnel = RaceTunnel::new(Ipv4Addr::LOCALHOST, 41400);
+        tunnel.set_player(1, "192.0.2.1:9103".parse().unwrap());
+        assert!(tunnel.port(1, 2).is_err());
+        tunnel.set_player(2, socket.local_addr().unwrap());
+        let to_b = tunnel.port(1, 2).unwrap();
+        // This sender is not player 1, so player 2 hears nothing.
+        socket.send_to(b"forged", ("127.0.0.1", to_b)).unwrap();
+        assert!(socket.recv_from(&mut [0; 16]).is_err());
+
+        tunnel.forget(1);
+        assert_eq!(tunnel.target(1, to_b), None);
+        // Closed by its thread, the port can be had again.
+        thread::sleep(CHECK * 3);
+        UdpSocket::bind(("0.0.0.0", to_b)).unwrap();
     }
 }
