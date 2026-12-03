@@ -8,7 +8,9 @@
       "bump-minor-pre-major": true,
       "initial-version": "0.1.0",
       "exclude-paths": [
-        "web"
+        "web",
+        "src",
+        "migrations"
       ],
       "extra-files": [
         {
