@@ -25,8 +25,10 @@ use crate::metrics;
 use crate::raceprotocol::{Anomaly, Event, Inspector};
 use crate::rmc::{Reader, Writer};
 
-/// Ports from the first one up. A full lobby of eight takes 56.
-const MAX_PORTS: u16 = 128;
+/// Ports from the first one up (31200 to 32767, the top of the default
+/// Kubernetes nodePort range). A full lobby of eight takes 56, so this holds
+/// 28 such lobbies or 784 one-against-one tunnels at once.
+const MAX_PORTS: u16 = 1568;
 /// So that one player cannot take them all.
 const MAX_PORTS_EACH: usize = 32;
 /// Per port and second, as the tunnel for patched games allows a player.
