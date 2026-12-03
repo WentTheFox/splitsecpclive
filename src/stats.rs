@@ -163,14 +163,14 @@ mod tests {
             lobbies: 1,
             lobby_players: players.to_vec(),
         };
-        // Two game accounts of one website account, and one of nobody's.
+        // Two game accounts of one website account, and one of nobody's. The
+        // website user ID is a plain number here: the game database has no
+        // `users` table (docs/game-web-split.md).
         client
             .batch_execute(
-                "INSERT INTO users (id, name, email, password)
-                     VALUES (9000001, 'stats test', 'stats@example.test', 'x');
-                 INSERT INTO accounts (pid, username, kerberos_key, user_id)
-                     VALUES (9000001, 'stats one', '\\x00', 9000001),
-                            (9000002, 'stats two', '\\x00', 9000001)",
+                "INSERT INTO accounts (pid, username, kerberos_key, user_id)
+                     VALUES (9000001, 'stats one', '\\x00000000000000000000000000000000', 9000001),
+                            (9000002, 'stats two', '\\x00000000000000000000000000000000', 9000001)",
             )
             .unwrap();
         for event in [

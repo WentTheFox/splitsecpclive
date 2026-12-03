@@ -1,0 +1,467 @@
+//! The private HTTP API the website uses for game accounts, blocks and
+//! statistics. The game server serves it in its own process; the website is the
+//! only client. See `docs/game-web-split.md`.
+//!
+//! It never logs a name, a password, a key or an address. Errors are JSON and
+//! carry a message for the website to show.
+
+use std::io::{self, Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
+use std::sync::Arc;
+use std::thread;
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+
+use crate::accounts::{AccountError, Database};
+use crate::server::Config;
+
+const MAX_HEADER: usize = 16 * 1024;
+const MAX_BODY: usize = 64 * 1024;
+
+#[derive(Clone)]
+pub struct State {
+    pub database: Arc<Database>,
+    pub config: Arc<Config>,
+}
+
+struct Request {
+    method: String,
+    path: String,
+    query: String,
+    headers: Vec<(String, String)>,
+    body: Vec<u8>,
+}
+
+impl Request {
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(header, _)| header == name)
+            .map(|(_, value)| value.as_str())
+    }
+}
+
+#[derive(Deserialize)]
+struct CreateRequest {
+    user_id: i64,
+    username: String,
+    password: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ClaimRequest {
+    user_id: i64,
+    username: String,
+    password: String,
+}
+
+#[derive(Deserialize)]
+struct ClaimKeyRequest {
+    user_id: i64,
+    tag: String,
+    password: String,
+}
+
+#[derive(Deserialize)]
+struct PasswordRequest {
+    user_id: i64,
+    password: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct UnblockRequest {
+    user_id: i64,
+    pid: i32,
+    blocked_pid: i32,
+}
+
+#[derive(Serialize)]
+struct AccountView {
+    pid: i32,
+    username: String,
+}
+
+#[derive(Serialize)]
+struct CreatedView {
+    pid: i32,
+    username: String,
+    password: String,
+}
+
+#[derive(Serialize)]
+struct PasswordView {
+    username: String,
+    password: String,
+}
+
+#[derive(Serialize)]
+struct BlockView {
+    pid: i32,
+    blocked_pid: i32,
+    account: String,
+    blocked: String,
+}
+
+#[derive(Serialize)]
+struct NowView {
+    players: i32,
+    lobbies: i32,
+    lobby_players: i32,
+}
+
+#[derive(Serialize)]
+struct DayView {
+    day: String,
+    players: i64,
+    peak_players: i32,
+    sign_ins: i32,
+    lobbies: i32,
+    new_accounts: i64,
+}
+
+#[derive(Serialize)]
+struct StatisticsView {
+    now: Option<NowView>,
+    days: Vec<DayView>,
+}
+
+fn json<T: Serialize>(status: u16, value: &T) -> (u16, String) {
+    (
+        status,
+        serde_json::to_string(value).unwrap_or_else(|_| "{}".to_string()),
+    )
+}
+
+fn error(status: u16, code: &str, message: &str) -> (u16, String) {
+    json(
+        status,
+        &serde_json::json!({ "error": message, "code": code }),
+    )
+}
+
+/// `code` is a fixed word the website may branch on; `message` is for a player.
+fn account_error(cause: AccountError) -> (u16, String) {
+    match cause {
+        AccountError::Invalid(message) => error(400, "invalid", &message),
+        AccountError::Taken => error(409, "taken", "That name is taken."),
+        AccountError::TooMany => error(
+            409,
+            "too_many",
+            "You already have the most game accounts one user may hold.",
+        ),
+        AccountError::NotFound => error(404, "not_found", "Not found."),
+        AccountError::Database(message) => {
+            log_error!("API: database error: {message}");
+            error(500, "unavailable", "The game database is unavailable.")
+        }
+    }
+}
+
+fn user_id(query: &str) -> Option<i64> {
+    query.split('&').find_map(|pair| {
+        let (key, value) = pair.split_once('=')?;
+        (key == "user_id").then(|| value.parse().ok()).flatten()
+    })
+}
+
+fn handle(request: &Request, state: &State, token: &str) -> (u16, String) {
+    if request.method == "GET" && request.path == "/health" {
+        return json(200, &serde_json::json!({ "ok": true }));
+    }
+    let expected = format!("Bearer {token}");
+    if request.header("authorization") != Some(expected.as_str()) {
+        return error(401, "unauthorized", "unauthorized");
+    }
+
+    let path = request.path.trim_matches('/');
+    let parts: Vec<&str> = path.split('/').collect();
+    match (request.method.as_str(), parts.as_slice()) {
+        ("GET", ["api", "v1", "accounts"]) => {
+            let Some(user_id) = user_id(&request.query) else {
+                return error(400, "invalid", "user_id is required");
+            };
+            match state.database.accounts_of(user_id) {
+                Ok(accounts) => json(
+                    200,
+                    &serde_json::json!({
+                        "accounts": accounts
+                            .into_iter()
+                            .map(|(pid, username)| AccountView { pid, username })
+                            .collect::<Vec<_>>()
+                    }),
+                ),
+                Err(message) => account_error(AccountError::Database(message)),
+            }
+        }
+        ("POST", ["api", "v1", "accounts"]) => {
+            let Some(body) = parse::<CreateRequest>(&request.body) else {
+                return error(400, "invalid", "invalid JSON");
+            };
+            match state.database.create_for_user(
+                body.user_id,
+                &body.username,
+                body.password.as_deref(),
+            ) {
+                Ok((account, password)) => json(
+                    201,
+                    &CreatedView {
+                        pid: account.pid as i32,
+                        username: body.username,
+                        password,
+                    },
+                ),
+                Err(error) => account_error(error),
+            }
+        }
+        ("POST", ["api", "v1", "accounts", "claim"]) => {
+            let Some(body) = parse::<ClaimRequest>(&request.body) else {
+                return error(400, "invalid", "invalid JSON");
+            };
+            match state
+                .database
+                .claim_for_user(body.user_id, &body.username, &body.password)
+            {
+                Ok((pid, username)) => json(200, &AccountView { pid, username }),
+                Err(error) => account_error(error),
+            }
+        }
+        ("POST", ["api", "v1", "accounts", "claim-key"]) => {
+            let Some(body) = parse::<ClaimKeyRequest>(&request.body) else {
+                return error(400, "invalid", "invalid JSON");
+            };
+            match state
+                .database
+                .claim_by_tag(body.user_id, &body.tag, &body.password)
+            {
+                Ok((pid, username)) => json(200, &AccountView { pid, username }),
+                Err(error) => account_error(error),
+            }
+        }
+        ("POST", ["api", "v1", "accounts", pid, "password"]) => {
+            let Ok(pid) = pid.parse::<i32>() else {
+                return error(400, "invalid", "invalid PID");
+            };
+            let Some(body) = parse::<PasswordRequest>(&request.body) else {
+                return error(400, "invalid", "invalid JSON");
+            };
+            match state.database.reset_password_for_user(
+                body.user_id,
+                pid,
+                body.password.as_deref(),
+            ) {
+                Ok((username, password)) => {
+                    state
+                        .config
+                        .signed_out
+                        .lock()
+                        .expect("sign-out lock")
+                        .push(pid as u32);
+                    json(200, &PasswordView { username, password })
+                }
+                Err(error) => account_error(error),
+            }
+        }
+        ("GET", ["api", "v1", "blocks"]) => {
+            let Some(user_id) = user_id(&request.query) else {
+                return error(400, "invalid", "user_id is required");
+            };
+            match state.database.blocks_of(user_id) {
+                Ok(blocks) => json(
+                    200,
+                    &serde_json::json!({
+                        "blocks": blocks
+                            .into_iter()
+                            .map(|block| BlockView {
+                                pid: block.pid,
+                                blocked_pid: block.blocked_pid,
+                                account: block.account,
+                                blocked: block.blocked,
+                            })
+                            .collect::<Vec<_>>()
+                    }),
+                ),
+                Err(message) => account_error(AccountError::Database(message)),
+            }
+        }
+        ("POST", ["api", "v1", "blocks", "unblock"]) => {
+            let Some(body) = parse::<UnblockRequest>(&request.body) else {
+                return error(400, "invalid", "invalid JSON");
+            };
+            match state
+                .database
+                .unblock_for_user(body.user_id, body.pid, body.blocked_pid)
+            {
+                Ok(()) => {
+                    let (Ok(pid), Ok(blocked)) =
+                        (u32::try_from(body.pid), u32::try_from(body.blocked_pid))
+                    else {
+                        return error(400, "invalid", "invalid PID");
+                    };
+                    state
+                        .config
+                        .matchmaking
+                        .lock()
+                        .expect("lobby lock")
+                        .set_block(pid, blocked, false);
+                    json(200, &serde_json::json!({ "ok": true }))
+                }
+                Err(error) => account_error(error),
+            }
+        }
+        ("GET", ["api", "v1", "statistics"]) => match state.database.statistics() {
+            Ok((now, days)) => json(
+                200,
+                &StatisticsView {
+                    now: now.map(|now| NowView {
+                        players: now.players,
+                        lobbies: now.lobbies,
+                        lobby_players: now.lobby_players,
+                    }),
+                    days: days
+                        .into_iter()
+                        .map(|day| DayView {
+                            day: day.day,
+                            players: day.players,
+                            peak_players: day.peak_players,
+                            sign_ins: day.sign_ins,
+                            lobbies: day.lobbies,
+                            new_accounts: day.new_accounts,
+                        })
+                        .collect(),
+                },
+            ),
+            Err(message) => account_error(AccountError::Database(message)),
+        },
+        _ => error(404, "not_found", "not found"),
+    }
+}
+
+fn parse<T: for<'de> Deserialize<'de>>(body: &[u8]) -> Option<T> {
+    serde_json::from_slice(body).ok()
+}
+
+fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack
+        .windows(needle.len())
+        .position(|window| window == needle)
+}
+
+fn read_request(stream: &mut TcpStream) -> io::Result<Option<Request>> {
+    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(5)))?;
+    let mut data = Vec::new();
+    let mut buffer = [0u8; 1024];
+    let header_end = loop {
+        if let Some(at) = find(&data, b"\r\n\r\n") {
+            break at + 4;
+        }
+        if data.len() > MAX_HEADER {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "request headers too large",
+            ));
+        }
+        let length = stream.read(&mut buffer)?;
+        if length == 0 {
+            return Ok(None);
+        }
+        data.extend_from_slice(&buffer[..length]);
+    };
+    let head = std::str::from_utf8(&data[..header_end])
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "request is not UTF-8"))?;
+    let mut lines = head.split("\r\n");
+    let line = lines
+        .next()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "no request line"))?;
+    let mut words = line.split_whitespace();
+    let method = words
+        .next()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "no method"))?
+        .to_string();
+    let target = words
+        .next()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "no path"))?;
+    let (path, query) = target.split_once('?').unwrap_or((target, ""));
+    let mut headers = Vec::new();
+    for line in lines {
+        if line.is_empty() {
+            continue;
+        }
+        if let Some((name, value)) = line.split_once(':') {
+            headers.push((name.trim().to_ascii_lowercase(), value.trim().to_string()));
+        }
+    }
+    let request = Request {
+        method,
+        path: path.to_string(),
+        query: query.to_string(),
+        headers,
+        body: Vec::new(),
+    };
+    let length: usize = request
+        .header("content-length")
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(0);
+    if length > MAX_BODY {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "request body too large",
+        ));
+    }
+    let mut body = data[header_end..].to_vec();
+    while body.len() < length {
+        let read = stream.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        body.extend_from_slice(&buffer[..read]);
+    }
+    body.truncate(length);
+    Ok(Some(Request { body, ..request }))
+}
+
+/// Reads the request line and headers, then the body. One request per
+/// connection.
+fn answer(stream: &mut TcpStream, state: &State, token: &str) -> io::Result<()> {
+    let Some(request) = read_request(stream)? else {
+        return Ok(());
+    };
+    let (status, body) = handle(&request, state, token);
+    let reason = match status {
+        200 => "OK",
+        201 => "Created",
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        404 => "Not Found",
+        409 => "Conflict",
+        _ => "Internal Server Error",
+    };
+    write!(
+        stream,
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+}
+
+/// Serves the API. There is no public listener: the token and the
+/// NetworkPolicy are what keep it private.
+pub fn serve(listen: impl ToSocketAddrs, token: String, state: State) -> io::Result<SocketAddr> {
+    let listener = TcpListener::bind(listen)?;
+    let address = listener.local_addr()?;
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else {
+                continue;
+            };
+            let state = state.clone();
+            let token = token.clone();
+            thread::spawn(move || {
+                if let Err(error) = answer(&mut stream, &state, &token) {
+                    log_warn!("API: {error}");
+                }
+            });
+        }
+    });
+    Ok(address)
+}

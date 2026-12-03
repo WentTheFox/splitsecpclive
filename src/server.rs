@@ -12,6 +12,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use signal_hook::consts::{SIGINT, SIGTERM};
 
 use crate::accounts::{self, Account, Accounts, Database};
+use crate::api;
 use crate::crypto::{self, payload_cipher};
 use crate::describe;
 use crate::limits::Buckets;
@@ -100,7 +101,7 @@ impl Service {
 }
 
 pub struct Config {
-    pub accounts: Box<dyn Accounts>,
+    pub accounts: Arc<dyn Accounts>,
     /// Where the game is told to find the secure server.
     pub secure_address: String,
     pub secure_port: u16,
@@ -1375,7 +1376,7 @@ fn is_quiet(error: &io::Error) -> bool {
 
 /// Runs the authentication server on `listen` and the secure server one port up.
 pub fn run(listen: &str, database: &str, public_address: &str) -> io::Result<()> {
-    let accounts = Database::connect(database).map_err(io::Error::other)?;
+    let accounts = Arc::new(Database::connect(database).map_err(io::Error::other)?);
     let authentication = UdpSocket::bind(listen)?;
     let mut address = authentication.local_addr()?;
     address.set_port(
@@ -1411,7 +1412,7 @@ pub fn run(listen: &str, database: &str, public_address: &str) -> io::Result<()>
     let ticket_key = saved.as_ref().map_or_else(crypto::random, |s| s.ticket_key);
     let race_tunnel = matchmaking.race_tunnel.is_some();
     let config = Arc::new(Config {
-        accounts: Box::new(accounts),
+        accounts: Arc::clone(&accounts) as Arc<dyn Accounts>,
         secure_address: public_address.to_string(),
         secure_port: address.port(),
         ticket_key,
@@ -1420,19 +1421,26 @@ pub fn run(listen: &str, database: &str, public_address: &str) -> io::Result<()>
         notifications: switched_on("SPLITSECPC_NOTIFICATIONS"),
         open_registration: switched_on("SPLITSECPC_OPEN_REGISTRATION"),
     });
+    if let Ok(listen) = std::env::var("SPLITSECPC_API") {
+        match std::env::var("SPLITSECPC_API_TOKEN") {
+            Ok(token) if !token.is_empty() => {
+                let state = api::State {
+                    database: Arc::clone(&accounts),
+                    config: Arc::clone(&config),
+                };
+                let address = api::serve(listen.as_str(), token, state)?;
+                log_info!("API on http://{address}");
+            }
+            _ => log_warn!("SPLITSECPC_API is set without SPLITSECPC_API_TOKEN; the API is off"),
+        }
+    }
     let (watched, url) = (Arc::clone(&config), database.to_string());
     thread::spawn(move || loop {
-        let result = accounts::watch(&url, |change| match change {
-            accounts::Change::Blocks(blocks) => {
-                let mut lobbies = watched.matchmaking.lock().expect("lobby lock");
-                lobbies.replace_blocks(blocks);
-            }
-            accounts::Change::Password(pid) => {
-                watched.signed_out.lock().expect("sign-out lock").push(pid);
-            }
+        let result = accounts::watch_passwords(&url, |pid| {
+            watched.signed_out.lock().expect("sign-out lock").push(pid);
         });
         if let Err(error) = result {
-            log_warn!("No longer watching the database for changes: {error}");
+            log_warn!("No longer watching the database for password changes: {error}");
         }
         // Only reached when the connection failed: wait before trying again.
         thread::sleep(Duration::from_secs(5));
@@ -1487,8 +1495,8 @@ pub fn run(listen: &str, database: &str, public_address: &str) -> io::Result<()>
         matchmaking: secure_server.lobbies().save(),
         connections: secure_server.save(),
     };
-    Database::connect(database)
-        .and_then(|d| d.save_state(&state.write()))
+    accounts
+        .save_state(&state.write())
         .map_err(io::Error::other)?;
     log_info!(
         "Stopped; saved {} connections",
@@ -1549,7 +1557,7 @@ mod tests {
 
     fn config() -> Arc<Config> {
         Arc::new(Config {
-            accounts: Box::new(OneAccount),
+            accounts: Arc::new(OneAccount),
             secure_address: "127.0.0.1".into(),
             secure_port: 31121,
             ticket_key: [7; 16],

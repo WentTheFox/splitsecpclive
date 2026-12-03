@@ -301,6 +301,15 @@ pub fn serve(listen: impl ToSocketAddrs) -> io::Result<SocketAddr> {
 mod tests {
     use super::*;
 
+    /// The value of a single series, whose line is `name{labels} value`.
+    fn at_least(reply: &str, series: &str) -> u64 {
+        reply
+            .lines()
+            .find_map(|line| line.strip_prefix(series))
+            .and_then(|value| value.trim().parse().ok())
+            .unwrap_or_else(|| panic!("{series} is missing"))
+    }
+
     #[test]
     fn serves_every_series_over_http() {
         count("splitsecpc_retransmits_total", SERVICES[0]);
@@ -317,8 +326,14 @@ mod tests {
         let mut reply = String::new();
         stream.read_to_string(&mut reply).unwrap();
         assert!(reply.starts_with("HTTP/1.1 200"));
-        assert!(reply.contains("splitsecpc_retransmits_total{service=\"auth\"} 1"));
-        assert!(reply.contains("splitsecpc_database_query_seconds_bucket{le=\"0.005\"} 1"));
+        // Other tests share these counters and may have added to them.
+        assert!(at_least(&reply, "splitsecpc_retransmits_total{service=\"auth\"} ") >= 1);
+        assert!(
+            at_least(
+                &reply,
+                "splitsecpc_database_query_seconds_bucket{le=\"0.005\"} "
+            ) >= 1
+        );
         assert!(reply.contains("splitsecpc_packets_sent_total{path=\"race_tunnel\"}"));
     }
 }

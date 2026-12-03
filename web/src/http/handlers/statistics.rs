@@ -1,9 +1,11 @@
-//! The public statistics page: totals only, no names.
+//! The public statistics page: totals only, no names. The game server owns the
+//! numbers and serves them over its private API.
 
-use laravel::db;
 use laravel::inertia::{self, Page, props};
 
-#[derive(db::FromRow, serde::Serialize)]
+use crate::game_api;
+
+#[derive(serde::Serialize)]
 struct Now {
     players: i32,
     lobbies: i32,
@@ -11,7 +13,7 @@ struct Now {
     lobby_players: i32,
 }
 
-#[derive(db::FromRow, serde::Serialize)]
+#[derive(serde::Serialize)]
 struct Day {
     day: String,
     players: i64,
@@ -25,26 +27,27 @@ struct Day {
 }
 
 pub async fn show() -> laravel::Result<Page> {
-    let now = db::query!("SELECT players, lobbies, lobby_players FROM server_now")
-        .select_as::<Now>()
-        .await?
+    let statistics = game_api::statistics().await.map_err(|error| {
+        tracing::warn!("Game API: {}", error.message());
+        std::io::Error::other("The game server is unavailable. Please try again later.")
+    })?;
+    let now = statistics.now.map(|now| Now {
+        players: now.players,
+        lobbies: now.lobbies,
+        lobby_players: now.lobby_players,
+    });
+    let days: Vec<Day> = statistics
+        .days
         .into_iter()
-        .next();
-    let days = db::query!(
-        "SELECT to_char(d.day, 'YYYY-MM-DD') AS day,
-                (SELECT count(DISTINCT coalesce(a.user_id, -p.pid::bigint))
-                 FROM daily_players p LEFT JOIN accounts a ON a.pid = p.pid
-                 WHERE p.day = d.day::date) AS players,
-                coalesce(s.peak_players, 0) AS peak_players,
-                coalesce(s.sign_ins, 0) AS sign_ins,
-                coalesce(s.lobbies, 0) AS lobbies,
-                (SELECT count(*) FROM accounts a WHERE a.created_at::date = d.day::date) AS new_accounts
-         FROM generate_series(CURRENT_DATE - 29, CURRENT_DATE, interval '1 day') AS d(day)
-         LEFT JOIN daily_stats s ON s.day = d.day::date
-         ORDER BY d.day DESC"
-    )
-    .select_as::<Day>()
-    .await?;
+        .map(|day| Day {
+            day: day.day,
+            players: day.players,
+            peak_players: day.peak_players,
+            sign_ins: day.sign_ins,
+            lobbies: day.lobbies,
+            new_accounts: day.new_accounts,
+        })
+        .collect();
 
     Ok(inertia::render("Statistics", props! { now, days }))
 }

@@ -49,23 +49,22 @@ The binary ends up at `target/release/splitsecpclive` (`.exe` on Windows).
 
 ## Accounts
 
-The server keeps accounts in PostgreSQL. Create a role and database once:
+The server keeps its own accounts in PostgreSQL, and owns those tables.
 
 ```sh
 createuser splitsecpclive
 createdb -O splitsecpclive splitsecpclive
 ```
 
-Set `SPLITSECPC_DATABASE` to a PostgreSQL connection string if yours differs from the default (`host=/run/postgresql user=splitsecpclive dbname=splitsecpclive`). The tables are managed by the migrations of the web app in `web/`, built with [Laravel for Rust](https://github.com/laravel/rust). Run them before starting the server, and again after updating:
+Set `SPLITSECPC_DATABASE` to a PostgreSQL connection string if yours differs from the default (`host=/run/postgresql user=splitsecpclive dbname=splitsecpclive`). Create or update the tables with the command that ships with the server, before starting it and again after updating:
 
 ```sh
-cd web
-cp .env.example .env   # set DATABASE_URL if your database differs
-cargo run -- key:generate
 cargo run -- migrate
 ```
 
-In containers, `web/Dockerfile` builds one image for both: it serves the web app on port 8000 (health check at `/up`), and runs the migrations when given `migrate --force`. The root `Dockerfile` builds the game server.
+The website in `web/` keeps its own database (users, sessions, password resets, 2FA, passkeys) and never touches the game server's tables: it calls the game server's private API for game accounts, blocks and statistics. The game server therefore works when the website is down, and a website migration or deploy does not restart it. See `docs/game-web-split.md`.
+
+In containers, `web/Dockerfile` builds one image for the website: it serves on port 8000 (health check at `/up`), and runs the website's migrations when given `migrate --force`. The root `Dockerfile` builds the game server, which runs the game migrations when given `migrate`.
 
 With `BACK_ON_AIR_SERVER=host:port` set on the web app, linking by key file also takes a name: if no account here matches, that server is asked whether the name goes with the key file, and the name is then reserved for the player here. It is sent only the name. Tried against this project's server only; ask whoever runs the other server before pointing the web app at it.
 
@@ -85,6 +84,8 @@ This creates the account, or resets its password, and prints a new game password
 Release builds log warnings and errors only, which includes anything unrecognised; debug builds (`cargo run`) log everything. `SPLITSECPC_LOG=error|warn|info|debug` overrides either. `info` follows players by name and PID and says what each known call asked for. Up to `info`, no password keys or player IP addresses are logged (an address shows as a label like `client #1a2b3c`); unrecognised calls are printed raw, whatever they hold. `debug` adds every packet as bytes, from which both can be recovered.
 
 Set `SPLITSECPC_METRICS` to a `host:port`, such as `127.0.0.1:9464`, to serve Prometheus metrics at `/metrics`. There is no authentication, so keep that port private. The series are described in their `HELP` lines and say nothing about individual players. No latency is measured between two games: through the tunnel it is roughly the sum of each game's round trip to the server (`splitsecpc_client_rtt_seconds`, which only covers the secure connection and login traffic, not the tunnel itself).
+
+Set `SPLITSECPC_API` to a `host:port` and `SPLITSECPC_API_TOKEN` to a secret to serve the game server's private API, which the website uses for game accounts, blocks and statistics (`docs/game-web-split.md`). Every call carries `Authorization: Bearer` with that token; `GET /health` needs none. Keep it off the public internet: it can change game passwords.
 
 **Terms:** a *tunnel* carries race traffic (game to game) through the server. The *relay* (`splitsecpclive relay`) forwards everything else, the game's traffic with the server.
 
@@ -110,6 +111,7 @@ Players connect to each other directly for races, on UDP port `9103` in the LAN 
 splitsecpclive server [listen]          default: 0.0.0.0:31120
 splitsecpclive relay <remote> [listen]  default: 127.0.0.1:31120
 splitsecpclive account <username> [-]   with -, reads the password from standard input
+splitsecpclive migrate                  create or update the game database
 ```
 
 The server uses two UDP ports: the one given (authentication) and the next one up (secure server), so `31120` and `31121` by default. The relay forwards both.

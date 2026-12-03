@@ -1,7 +1,7 @@
 # Publishes ghcr.io/wentthefox/splitsecpclive (game server) and ...-web (web app and database migrations), multi-arch,
 # tagged <sha7> and sha-<sha7>. The deployment follows the newest sha- tag of each. The web image is built for every run;
-# the server image only when something in it, or a migration, changed since the last published one, as a new one restarts
-# the game server. When both are built, the web image is tagged first, so a migration never lags its server.
+# the server image only when something in it, or a game migration, changed since the last published one, as a new one
+# restarts the game server. When both are built, the web image is tagged first, so a migration never lags its server.
 name: Publish container images
 
 on:
@@ -11,6 +11,7 @@ on:
       - 'src/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
+      - 'migrations/**'
       - 'web/**'
       - 'Dockerfile'
       - '.dockerignore'
@@ -51,7 +52,7 @@ jobs:
           last=$(docker buildx imagetools inspect ghcr.io/wentthefox/splitsecpclive:latest --format '{{json .Image}}' 2>/dev/null \
             | jq -r '."linux/amd64".config.Labels["org.opencontainers.image.revision"] // empty' || true)
           server=true
-          if [[ -n "$last" ]] && git diff --quiet "$last" HEAD -- src Cargo.toml Cargo.lock Dockerfile .dockerignore web/database; then
+          if [[ -n "$last" ]] && git diff --quiet "$last" HEAD -- src Cargo.toml Cargo.lock Dockerfile .dockerignore migrations; then
             server=false
           fi
           echo "Last published server: ${last:-none}; build: $server"

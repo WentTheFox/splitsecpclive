@@ -48,7 +48,9 @@ Constraints:
 
  * The game's password field takes at most 16 characters, rejects some special characters and can't be pasted into.
  * `Login` carries no password, so the server stores the derived Kerberos key, one per username.
- * `web/` has registration, sign-in, password reset and game accounts (create, claim by game password, new password); `web/src/game.rs` copies the server's key and name rules. Tested with `cargo test` only, not in a browser or with the game. The block list lifts blocks; a database trigger notifies the server, which reloads them (`accounts::watch`; tested against a database, not with the game). A new password from the website or `splitsecpclive account` is announced the same way (`passwords`) and the server ends that PID's connection (not tried with the game); the game's own `ChangePassword` is not announced. A connection replaced by a newer sign-in or a password change is sent a PRUDP DISCONNECT; whether the game acts on it is not tried. Before that, the replaced game was only forgotten: it went on looking signed in, its packets dropped, until it signed in again and replaced the other. Reset mail uses the `smtp` mailer in `web/src/smtp.rs` (no authentication; tested against a stand-in server, not a real relay) and needs a `queue:work` worker. The `log` mailer writes reset links to the log, so never run the worker with it. The public `/statistics` page (`src/stats.rs` writes it; not tried against a running game; races and countries are not counted). TOTP 2FA is in `web/src/http/handlers/two_factor.rs` (not tried with a real authenticator app). Passkeys (`handlers/passkeys.rs`, webauthn-rs, which needs OpenSSL, so `web/` no longer builds natively on Windows) were tried with a software authenticator and Edge's virtual one, not with a real device. Still to do: the game's leaderboards (protocols 101/102, currently refused). "Sign in through Steam" (OpenID 2.0) is wanted there; it can't authenticate the game itself.
+ * `web/` has registration, sign-in, password reset and game accounts (create, claim by game password, new password); its game-account, block and statistics pages call the game server's private API (`web/src/game_api.rs`, `src/api.rs`), so the website has no role on the game database. `web/src/game.rs` keeps the server's key and name rules only to check a password against Back on Air and for a nicer form error. Tested with `cargo test` only, not in a browser or with the game; the API itself was exercised end to end against a scratch database. The block list lifts blocks, which the API applies to the live lobby at once; a new game password from the website ends that PID's connection (the API pushes it onto the server's sign-out list), while `splitsecpclive account` still announces it with a `passwords` notification (the API's direct push is not tried with the game; the game's own `ChangePassword` is not announced). A connection replaced by a newer sign-in or a password change is sent a PRUDP DISCONNECT; whether the game acts on it is not tried. Before that, the replaced game was only forgotten: it went on looking signed in, its packets dropped, until it signed in again and replaced the other. Reset mail uses the `smtp` mailer in `web/src/smtp.rs` (no authentication; tested against a stand-in server, not a real relay) and needs a `queue:work` worker. The `log` mailer writes reset links to the log, so never run the worker with it. The public `/statistics` page (`src/stats.rs` writes it; not tried against a running game; races and countries are not counted). TOTP 2FA is in `web/src/http/handlers/two_factor.rs` (not tried with a real authenticator app). Passkeys (`handlers/passkeys.rs`, webauthn-rs, which needs OpenSSL, so `web/` no longer builds natively on Windows) were tried with a software authenticator and Edge's virtual one, not with a real device. Still to do: the game's leaderboards (protocols 101/102, currently refused). "Sign in through Steam" (OpenID 2.0) is wanted there; it can't authenticate the game itself.
+
+Game database and API (2026-12-03, built, not deployed): the game server owns `accounts`, `blocks`, `server_state`, `daily_players`, `daily_stats` and `server_now` in its own database. `migrations/` creates them through `splitsecpclive migrate` (checksums, one migration at a time, an advisory lock against a second runner); the website never writes them. The cutover is a maintenance window with a table copy, and the repositories are split only after that works. Plan and endpoints: `docs/game-web-split.md`.
 
 Open questions:
 
@@ -59,7 +61,7 @@ Open questions:
 Agreed order:
 
 1. ~~Test a race through the race tunnel over the deployed server.~~ Done, see Status.
-2. (Built, not yet deployed.) One `splitsecpclive-web` image for the web app and its migrations, replacing `-migrate`. Web-only changes must not rebuild the game server image; a migration must never lag behind the server. The deployment needs telling.
+2. ~~One `splitsecpclive-web` image for the web app and its migrations, replacing `-migrate`.~~ Done and deployed: a web-only change does not rebuild or restart the game server image. Still coupled: one workflow and one Argo application, so web tests gate the server image; the split in `docs/game-web-split.md` fixes that.
 3. Health checks that do not depend on each other. The game server checks itself: a `splitsecpclive health` command (exit status, for container probes; the image has no shell) and `GET /health` on the metrics HTTP listener (for an uptime monitor), both sending the game's opening packet to both server ports. `web/` has only its own `GET /up`, as in SledgeHammerTime. The deployment has to expose `/health` without making the metrics public, and should require several failures before restarting, which disrupts players.
 4. Both tunnels in their own process and image, so that server deploys do not interrupt races: running races carry on while the lobby server is down, tunnel state survives its restarts, `SIGTERM` waits for race traffic to stop (with a maximum), real client IPs are still needed. Tell the deployment before the first split deploy.
 5. OpenTelemetry traces (OTLP/HTTP, off unless an endpoint is set): one per game request with its database queries; no names, messages, addresses or keys.
@@ -67,13 +69,15 @@ Agreed order:
 
 ## Layout
 
- * `src/main.rs`: command line (`server`, `relay`, `account`)
+ * `src/main.rs`: command line (`server`, `relay`, `account`, `migrate`)
+ * `src/api.rs`: the website's private JSON API (game accounts, blocks, statistics)
+ * `src/migrate.rs`: the game database's migrations; `migrations/` holds the SQL
  * `src/prudp.rs`: packet parsing, encoding and checksum
  * `src/rmc.rs`: remote method calls and their data types
  * `src/crypto.rs`: RC4, key derivation, ticket sealing
  * `src/server.rs`: authentication and secure servers
  * `src/matchmaking.rs`: lobbies, in memory
- * `src/accounts.rs`: PostgreSQL accounts and game passwords
+ * `src/accounts.rs`: game database accounts, game passwords, blocks and statistics
  * `src/relay.rs`: forwarder for both ports
  * `src/limits.rs`: rate limits
  * `src/tunnel.rs`: tunnel for patched games (`SPLITSECPC_TUNNEL=1`)
@@ -82,15 +86,15 @@ Agreed order:
  * `desktop/`: player-side tray app, its own workspace; shares `relay.rs`, `describe.rs`, `logging.rs`, `crypto.rs` and `prudp.rs` by path. Test it separately in that folder
  * `src/metrics.rs`: Prometheus metrics (`SPLITSECPC_METRICS`); label values must stay fixed strings, never anything about a player
  * `src/describe.rs`: plain words for packets, for the logs
- * `web/`: Laravel for Rust app, its own crate and binary, so deploying it never restarts the game server
+ * `web/`: Laravel for Rust app, its own crate and binary, so deploying it never restarts the game server; its own database, and the game server's API for game accounts, blocks and statistics
 
 ## Conventions
 
  * Commit messages follow Conventional Commits (checked by commitlint). release-please turns them into versions, `CHANGELOG.md` and releases with desktop builds (`.github/workflows/desktop.yml`); the version lives only in `desktop/`. Do not bump it by hand.
  * Log through `log_error!`, `log_warn!`, `log_info!` and `log_debug!` (`src/logging.rs`). `warn` is for anything we do not know exactly (unknown calls, messages, packets) and for refusals; `error` for failures; player activity is `info`, packet traffic `debug`. Above `debug`, never log a password key or a player's IP address: use `server::who`, and add what a new call says to `describe::details`.
  * Terms: "tunnel" is race traffic routed through the server; "relay" is everything else (the `relay` command, `src/relay.rs`). Back on Air's own names (`online_relay`, `relay.py`) stay as they are.
- * All database schema changes are Laravel migrations in `web/database/migrations`; the game server never creates tables.
- * `cargo test` in `web/` needs a database role with CREATEDB; the local `splitsecpclive` role lacks it, so those tests have not passed here.
+ * All schema changes are migrations: the website's are Laravel migrations in `web/database/migrations`, the game server's are SQL files in `migrations/` applied by `splitsecpclive migrate`. Neither app creates tables at runtime, and an applied migration is never edited: add the next one.
+ * `cargo test` in `web/` needs `DATABASE_URL` pointing at a role with CREATEDB (each test gets a numbered copy of the database); with a scratch role the suite passed here on 2026-12-03, against a stand-in game API in `web/tests/support`.
  * Rust, with few external crates (in the game server). The original JavaScript experiment was deliberately replaced; it's only in git history.
  * Before finishing a change: `cargo fmt --check`, `cargo clippy --all-targets` and `cargo test`.
  * The captures in `src/prudp.rs` are real packets sent by the game and must round-trip byte for byte. Never edit them to make a test pass; add new ones as they are captured.

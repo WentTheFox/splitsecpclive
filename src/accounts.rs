@@ -1,9 +1,10 @@
 //! Game accounts. Only the Kerberos key derived from a password is stored, but
 //! that key is all it takes to log in to the game, so guard the database.
 
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 
 use crate::metrics::Timer;
+use postgres::error::SqlState;
 use postgres::fallible_iterator::FallibleIterator;
 use postgres::{Client, NoTls};
 
@@ -13,6 +14,50 @@ pub const DEFAULT_DATABASE: &str = "host=/run/postgresql user=splitsecpclive dbn
 
 /// The game's password field takes this many characters.
 pub const MAX_PASSWORD: usize = 16;
+
+/// A password the API is given may be the one derived from a Back on Air key
+/// file, which is 24 characters: their patched game types it itself. Generated
+/// passwords are always `MAX_PASSWORD` or shorter.
+pub const MAX_GIVEN_PASSWORD: usize = 64;
+
+/// The most game accounts one website user may own.
+pub const MAX_ACCOUNTS: i64 = 5;
+
+#[derive(Debug)]
+pub enum AccountError {
+    /// The request itself is wrong; the message is fit to show.
+    Invalid(String),
+    /// The name is already used, whatever the case.
+    Taken,
+    /// The website user owns too many game accounts.
+    TooMany,
+    /// No such account, or it does not belong to that user.
+    NotFound,
+    /// The database could not be reached or failed; the detail stays in the log.
+    Database(String),
+}
+
+pub struct BlockRow {
+    pub pid: i32,
+    pub blocked_pid: i32,
+    pub account: String,
+    pub blocked: String,
+}
+
+pub struct NowRow {
+    pub players: i32,
+    pub lobbies: i32,
+    pub lobby_players: i32,
+}
+
+pub struct DayRow {
+    pub day: String,
+    pub players: i64,
+    pub peak_players: i32,
+    pub sign_ins: i32,
+    pub lobbies: i32,
+    pub new_accounts: i64,
+}
 
 /// Nothing easy to confuse, as it is typed by hand into the game.
 const ALPHABET: &[u8] = b"abcdefghjkmnpqrstuvwxyz23456789!#$%&+=?@*.";
@@ -112,12 +157,21 @@ fn account(row: postgres::Row) -> Result<Account, String> {
 
 impl Database {
     pub fn connect(url: &str) -> Result<Self, postgres::Error> {
-        // The tables come from the migrations in `web/`.
+        // The tables come from `migrations/` (`splitsecpclive migrate`).
         let client = Client::connect(url, NoTls)?;
         Ok(Database {
             url: url.to_string(),
             client: Mutex::new(client),
         })
+    }
+
+    /// The database may have been restarted since the last query.
+    fn client(&self) -> Result<MutexGuard<'_, Client>, String> {
+        let mut client = self.client.lock().map_err(|e| e.to_string())?;
+        if client.is_closed() {
+            *client = Client::connect(&self.url, NoTls).map_err(|e| e.to_string())?;
+        }
+        Ok(client)
     }
 
     /// Creates the account, or replaces the password of an existing one.
@@ -172,6 +226,324 @@ impl Database {
         Ok(row.filter(|row| row.get(1)).map(|row| row.get(0)))
     }
 
+    /// The game accounts one website user owns.
+    pub fn accounts_of(&self, user_id: i64) -> Result<Vec<(i32, String)>, String> {
+        let _timer = Timer::start("splitsecpc_database_query_seconds", "");
+        let mut client = self.client()?;
+        let rows = client
+            .query(
+                "SELECT pid, username FROM accounts WHERE user_id = $1 ORDER BY pid",
+                &[&user_id],
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(rows.iter().map(|row| (row.get(0), row.get(1))).collect())
+    }
+
+    /// Creates an account for a website user, generating a password when none is
+    /// given. The password is returned once and never stored.
+    pub fn create_for_user(
+        &self,
+        user_id: i64,
+        name: &str,
+        password: Option<&str>,
+    ) -> Result<(Account, String), AccountError> {
+        let _timer = Timer::start("splitsecpc_database_query_seconds", "");
+        if !valid_name(name) {
+            return Err(AccountError::Invalid(
+                "Use 1 to 16 letters, digits, spaces, dashes or underscores.".to_string(),
+            ));
+        }
+        let password = password
+            .map(str::to_string)
+            .unwrap_or_else(generate_password);
+        if password.is_empty() || password.len() > MAX_GIVEN_PASSWORD {
+            return Err(AccountError::Invalid(
+                "The password must be 1 to 64 characters.".to_string(),
+            ));
+        }
+        let database = |e: postgres::Error| AccountError::Database(e.to_string());
+        let mut client = self.client().map_err(AccountError::Database)?;
+        let mut transaction = client.transaction().map_err(database)?;
+        let owned: i64 = transaction
+            .query_one(
+                "SELECT count(*) FROM accounts WHERE user_id = $1",
+                &[&user_id],
+            )
+            .map_err(database)?
+            .get(0);
+        if owned >= MAX_ACCOUNTS {
+            return Err(AccountError::TooMany);
+        }
+        if transaction
+            .query_opt(
+                "SELECT 1 FROM accounts WHERE lower(username) = lower($1)",
+                &[&name],
+            )
+            .map_err(database)?
+            .is_some()
+        {
+            return Err(AccountError::Taken);
+        }
+        let pid: i32 = transaction
+            .query_one("SELECT nextval('account_pid')::integer", &[])
+            .map_err(database)?
+            .get(0);
+        let account = Account::new(pid.unsigned_abs(), &password);
+        if let Err(error) = transaction.execute(
+            "INSERT INTO accounts (pid, username, kerberos_key, user_id)
+             VALUES ($1, $2, $3, $4)",
+            &[&pid, &name, &&account.key[..], &user_id],
+        ) {
+            // Another request took the name between the two queries.
+            if error.code() == Some(&SqlState::UNIQUE_VIOLATION) {
+                return Err(AccountError::Taken);
+            }
+            return Err(database(error));
+        }
+        transaction.commit().map_err(database)?;
+        Ok((account, password))
+    }
+
+    /// Links an account made in the game, proven by its password.
+    pub fn claim_for_user(
+        &self,
+        user_id: i64,
+        name: &str,
+        password: &str,
+    ) -> Result<(i32, String), AccountError> {
+        let _timer = Timer::start("splitsecpc_database_query_seconds", "");
+        let database = |e: postgres::Error| AccountError::Database(e.to_string());
+        let mut client = self.client().map_err(AccountError::Database)?;
+        let mut transaction = client.transaction().map_err(database)?;
+        let owned: i64 = transaction
+            .query_one(
+                "SELECT count(*) FROM accounts WHERE user_id = $1",
+                &[&user_id],
+            )
+            .map_err(database)?
+            .get(0);
+        if owned >= MAX_ACCOUNTS {
+            return Err(AccountError::TooMany);
+        }
+        let Some(row) = transaction
+            .query_opt(
+                "SELECT pid FROM accounts WHERE username = $1 AND user_id IS NULL",
+                &[&name],
+            )
+            .map_err(database)?
+        else {
+            return Err(AccountError::NotFound);
+        };
+        let pid: i32 = row.get(0);
+        let key = Account::new(pid.unsigned_abs(), password).key;
+        let linked = transaction
+            .execute(
+                "UPDATE accounts SET user_id = $1
+                 WHERE pid = $2 AND kerberos_key = $3 AND user_id IS NULL",
+                &[&user_id, &pid, &&key[..]],
+            )
+            .map_err(database)?;
+        if linked == 0 {
+            return Err(AccountError::NotFound);
+        }
+        transaction.commit().map_err(database)?;
+        Ok((pid, name.to_string()))
+    }
+
+    /// Links the unclaimed account whose name ends in a Back on Air tag, when
+    /// its password matches.
+    pub fn claim_by_tag(
+        &self,
+        user_id: i64,
+        tag: &str,
+        password: &str,
+    ) -> Result<(i32, String), AccountError> {
+        let _timer = Timer::start("splitsecpc_database_query_seconds", "");
+        if tag.len() != 4
+            || !tag.starts_with('-')
+            || !tag[1..]
+                .bytes()
+                .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit())
+        {
+            return Err(AccountError::Invalid("invalid tag".to_string()));
+        }
+        let database = |e: postgres::Error| AccountError::Database(e.to_string());
+        let mut client = self.client().map_err(AccountError::Database)?;
+        let mut transaction = client.transaction().map_err(database)?;
+        let owned: i64 = transaction
+            .query_one(
+                "SELECT count(*) FROM accounts WHERE user_id = $1",
+                &[&user_id],
+            )
+            .map_err(database)?
+            .get(0);
+        if owned >= MAX_ACCOUNTS {
+            return Err(AccountError::TooMany);
+        }
+        // Tags are three of 32 characters, so only a few accounts can share one.
+        let candidates = transaction
+            .query(
+                "SELECT pid, username FROM accounts
+                 WHERE right(username, 4) = $1 AND user_id IS NULL LIMIT 5",
+                &[&tag],
+            )
+            .map_err(database)?;
+        for row in candidates {
+            let pid: i32 = row.get(0);
+            let username: String = row.get(1);
+            let key = Account::new(pid.unsigned_abs(), password).key;
+            let linked = transaction
+                .execute(
+                    "UPDATE accounts SET user_id = $1
+                     WHERE pid = $2 AND kerberos_key = $3 AND user_id IS NULL",
+                    &[&user_id, &pid, &&key[..]],
+                )
+                .map_err(database)?;
+            if linked == 1 {
+                transaction.commit().map_err(database)?;
+                return Ok((pid, username));
+            }
+        }
+        Err(AccountError::NotFound)
+    }
+
+    /// Gives an owned account a new game password and returns it once.
+    pub fn reset_password_for_user(
+        &self,
+        user_id: i64,
+        pid: i32,
+        password: Option<&str>,
+    ) -> Result<(String, String), AccountError> {
+        let _timer = Timer::start("splitsecpc_database_query_seconds", "");
+        let database = |e: postgres::Error| AccountError::Database(e.to_string());
+        let mut client = self.client().map_err(AccountError::Database)?;
+        let Some(row) = client
+            .query_opt(
+                "SELECT username FROM accounts WHERE pid = $1 AND user_id = $2",
+                &[&pid, &user_id],
+            )
+            .map_err(database)?
+        else {
+            return Err(AccountError::NotFound);
+        };
+        let username: String = row.get(0);
+        let password = password
+            .map(str::to_string)
+            .unwrap_or_else(generate_password);
+        if password.is_empty() || password.len() > MAX_PASSWORD {
+            return Err(AccountError::Invalid(
+                "The password must be 1 to 16 characters.".to_string(),
+            ));
+        }
+        let key = Account::new(pid.unsigned_abs(), &password).key;
+        let updated = client
+            .execute(
+                "UPDATE accounts SET kerberos_key = $1 WHERE pid = $2 AND user_id = $3",
+                &[&&key[..], &pid, &user_id],
+            )
+            .map_err(database)?;
+        if updated == 0 {
+            return Err(AccountError::NotFound);
+        }
+        Ok((username, password))
+    }
+
+    /// The blocks made by a website user's accounts.
+    pub fn blocks_of(&self, user_id: i64) -> Result<Vec<BlockRow>, String> {
+        let _timer = Timer::start("splitsecpc_database_query_seconds", "");
+        let mut client = self.client()?;
+        let rows = client
+            .query(
+                "SELECT blocks.pid, blocks.blocked_pid, mine.username, other.username
+                 FROM blocks
+                 JOIN accounts AS mine ON mine.pid = blocks.pid
+                 JOIN accounts AS other ON other.pid = blocks.blocked_pid
+                 WHERE mine.user_id = $1
+                 ORDER BY mine.username, other.username",
+                &[&user_id],
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(rows
+            .iter()
+            .map(|row| BlockRow {
+                pid: row.get(0),
+                blocked_pid: row.get(1),
+                account: row.get(2),
+                blocked: row.get(3),
+            })
+            .collect())
+    }
+
+    /// Lifts a block, if the account that made it belongs to the user.
+    pub fn unblock_for_user(
+        &self,
+        user_id: i64,
+        pid: i32,
+        blocked_pid: i32,
+    ) -> Result<(), AccountError> {
+        let _timer = Timer::start("splitsecpc_database_query_seconds", "");
+        let database = |e: postgres::Error| AccountError::Database(e.to_string());
+        let mut client = self.client().map_err(AccountError::Database)?;
+        let lifted = client
+            .execute(
+                "DELETE FROM blocks WHERE pid = $1 AND blocked_pid = $2
+                 AND pid IN (SELECT pid FROM accounts WHERE user_id = $3)",
+                &[&pid, &blocked_pid, &user_id],
+            )
+            .map_err(database)?;
+        if lifted == 0 {
+            return Err(AccountError::NotFound);
+        }
+        Ok(())
+    }
+
+    /// What the public statistics page shows.
+    pub fn statistics(&self) -> Result<(Option<NowRow>, Vec<DayRow>), String> {
+        let _timer = Timer::start("splitsecpc_database_query_seconds", "");
+        let mut client = self.client()?;
+        let now = client
+            .query_opt(
+                "SELECT players, lobbies, lobby_players FROM server_now WHERE id = 1",
+                &[],
+            )
+            .map_err(|e| e.to_string())?
+            .map(|row| NowRow {
+                players: row.get(0),
+                lobbies: row.get(1),
+                lobby_players: row.get(2),
+            });
+        let rows = client
+            .query(
+                "SELECT to_char(d.day, 'YYYY-MM-DD') AS day,
+                        (SELECT count(DISTINCT coalesce(a.user_id, -p.pid::bigint))
+                         FROM daily_players p LEFT JOIN accounts a ON a.pid = p.pid
+                         WHERE p.day = d.day::date) AS players,
+                        coalesce(s.peak_players, 0) AS peak_players,
+                        coalesce(s.sign_ins, 0) AS sign_ins,
+                        coalesce(s.lobbies, 0) AS lobbies,
+                        (SELECT count(*) FROM accounts a
+                         WHERE a.created_at::date = d.day::date) AS new_accounts
+                 FROM generate_series(CURRENT_DATE - 29, CURRENT_DATE, interval '1 day') AS d(day)
+                 LEFT JOIN daily_stats s ON s.day = d.day::date
+                 ORDER BY d.day DESC",
+                &[],
+            )
+            .map_err(|e| e.to_string())?;
+        Ok((
+            now,
+            rows.iter()
+                .map(|row| DayRow {
+                    day: row.get(0),
+                    players: row.get(1),
+                    peak_players: row.get(2),
+                    sign_ins: row.get(3),
+                    lobbies: row.get(4),
+                    new_accounts: row.get(5),
+                })
+                .collect(),
+        ))
+    }
+
     fn find(
         &self,
         query: &str,
@@ -189,24 +561,14 @@ impl Database {
     }
 }
 
-/// A change made outside this server, which it hears of from the database.
-pub enum Change {
-    /// All blocks, after one changed (and once at the start).
-    Blocks(Vec<(u32, u32)>),
-    /// This PID got a new password on the website or the command line. A change
-    /// the game makes itself is not announced: it stays signed in.
-    Password(u32),
-}
-
-/// Passes on changes for as long as the database connection lasts.
-pub fn watch(url: &str, mut changed: impl FnMut(Change)) -> Result<(), String> {
-    let database = Database::connect(url).map_err(|e| e.to_string())?;
+/// Passes on password changes made outside the running server (the command
+/// line; the API signs the account out directly). A change the game makes
+/// itself is not announced: it stays signed in.
+pub fn watch_passwords(url: &str, mut changed: impl FnMut(u32)) -> Result<(), String> {
     let mut listener = Client::connect(url, NoTls).map_err(|e| e.to_string())?;
     listener
-        .batch_execute("LISTEN blocks; LISTEN passwords")
+        .batch_execute("LISTEN passwords")
         .map_err(|e| e.to_string())?;
-    // Read after listening, so that no change falls between the two.
-    changed(Change::Blocks(database.blocks()?));
     loop {
         let mut notifications = listener.notifications();
         let mut waiting = notifications.blocking_iter();
@@ -216,10 +578,8 @@ pub fn watch(url: &str, mut changed: impl FnMut(Change)) -> Result<(), String> {
             .ok_or("the database closed the connection")?;
         if notification.channel() == "passwords" {
             if let Ok(pid) = notification.payload().parse() {
-                changed(Change::Password(pid));
+                changed(pid);
             }
-        } else {
-            changed(Change::Blocks(database.blocks()?));
         }
     }
 }
@@ -404,43 +764,22 @@ mod tests {
 
     #[test]
     #[ignore]
-    fn block_changes_are_announced() {
-        let (sender, seen) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            watch(&test_database(), |change| {
-                if let Change::Blocks(blocks) = change {
-                    drop(sender.send(blocks));
-                }
-            })
-        });
-        let wait = std::time::Duration::from_secs(5);
-        let pair = (2_000_000_003, 2_000_000_004);
-        // Other tests change blocks too, so wait for the state asked for.
-        let until = |stored: bool| {
-            while seen.recv_timeout(wait).unwrap().contains(&pair) != stored {}
-        };
-        seen.recv_timeout(wait).unwrap();
-        let database = Database::connect(&test_database()).unwrap();
-        database.set_block(pair.0, pair.1, true).unwrap();
-        until(true);
-        database.set_block(pair.0, pair.1, false).unwrap();
-        until(false);
-    }
-    #[test]
-    #[ignore]
     fn a_password_set_on_the_command_line_is_announced() {
         let (sender, seen) = std::sync::mpsc::channel();
-        std::thread::spawn(move || watch(&test_database(), |change| drop(sender.send(change))));
+        std::thread::spawn(move || {
+            watch_passwords(&test_database(), |pid| {
+                let _ = sender.send(pid);
+            })
+            .unwrap()
+        });
+        // Let the listener connect before the change is made.
+        std::thread::sleep(std::time::Duration::from_millis(200));
         let wait = std::time::Duration::from_secs(5);
-        // The blocks read at the start: now it is listening.
-        seen.recv_timeout(wait).unwrap();
         let database = Database::connect(&test_database()).unwrap();
         let account = database.set_password("zz announced", "first").unwrap();
         loop {
-            if let Change::Password(pid) = seen.recv_timeout(wait).unwrap() {
-                if pid == account.pid {
-                    break;
-                }
+            if seen.recv_timeout(wait).unwrap() == account.pid {
+                break;
             }
         }
     }

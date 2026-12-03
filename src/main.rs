@@ -2,11 +2,13 @@
 mod logging;
 
 mod accounts;
+mod api;
 mod crypto;
 mod describe;
 mod limits;
 mod matchmaking;
 mod metrics;
+mod migrate;
 mod prudp;
 mod raceprotocol;
 mod racetunnel;
@@ -26,6 +28,7 @@ const USAGE: &str = "Usage:
   splitsecpclive relay <remote> [listen]  default: 127.0.0.1:31120
   splitsecpclive account <username> [-]   create or reset a game password;
                                           with -, read it from standard input
+  splitsecpclive migrate                  create or update the game database
 
 Addresses are host:port. The secure server uses the next port up.
 
@@ -35,6 +38,8 @@ Environment:
   SPLITSECPC_ADDRESS   address the game reaches the server at (default: 127.0.0.1)
   SPLITSECPC_METRICS   host:port to serve Prometheus metrics on (default: off;
                        keep it private)
+  SPLITSECPC_API       host:port for the website's private API (default: off)
+  SPLITSECPC_API_TOKEN the token that API requires (unset means off)
   SPLITSECPC_LOG       error, warn, info or debug (default: warn; debug in
                        debug builds)";
 
@@ -96,6 +101,7 @@ fn main() -> ExitCode {
     let result = match args[..] {
         ["account", name] => account(name, false),
         ["account", name, "-"] => account(name, true),
+        ["migrate"] => migrate::run(&database_url()).map_err(io::Error::other),
         ["server"] => server(&format!("0.0.0.0:{DEFAULT_PORT}")),
         ["server", listen] => server(listen),
         ["relay", remote] => relay::run(&format!("127.0.0.1:{DEFAULT_PORT}"), remote),
