@@ -197,7 +197,7 @@ RECV <<< 3f31310c04eb55f6010004eb55f6f5
 
 ## Roadmap
 
- * Verify public races (reportedly 3 players)
+ * Two-player public races. A public lobby starts its countdown by itself only with enough players (reportedly 3), and public races are unverified. Tried: showing a host's private lobby to public searches. The second game joined and a race started, but it adds no countdown to public lobbies, so it was removed. Next idea, not built: a server-side stand-in as the third player
  * Verify notifications; a real, stored friends list
  * Test the race tunnel with more than two players
  * A web service to register and manage game passwords
