@@ -32,11 +32,20 @@ pub fn payload_cipher(data: &[u8]) -> Vec<u8> {
 
 /// The Kerberos key of a user: the password, hashed `65000 + pid % 1024` times.
 pub fn derive_key(password: &[u8], pid: u32) -> [u8; 16] {
-    let mut key: [u8; 16] = Md5::digest(password).into();
-    for _ in 1..65000 + pid % 1024 {
-        key = Md5::digest(key).into();
+    let mut hash: [u8; 16] = Md5::digest(password).into();
+    for _ in 1..65000 {
+        hash = Md5::digest(hash).into();
     }
-    key
+    principal_key(pid, hash)
+}
+
+/// The same, from the password already hashed 65000 times, which is what the
+/// game sends when it creates an account.
+pub fn principal_key(pid: u32, mut hash: [u8; 16]) -> [u8; 16] {
+    for _ in 0..pid % 1024 {
+        hash = Md5::digest(hash).into();
+    }
+    hash
 }
 
 fn mac(key: &[u8], data: &[u8]) -> Hmac<Md5> {

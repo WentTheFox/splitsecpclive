@@ -18,6 +18,16 @@ Both games then returned to the lobby, and a second race started from it.
 
 Also verified: with direct game-to-game traffic blocked by firewall, `SPLITSECPC_RACE_RELAY` (`src/racerelay.rs`) carried a lobby and a race between the two machines on one LAN. So the games need no patch to be relayed, at least there. Not verified across routers.
 
+Verified with Back on Air on both machines at its default settings (its default server name pointed at ours in `/etc/hosts`, `SPLITSECPC_TUNNEL=1`, `SPLITSECPC_OPEN_REGISTRATION=1`): automatic sign-in (unknown name, guest, `CreateAccount`, login), a private lobby with invite and accept, and the tunnel carrying the first second of game-to-game traffic before the games switched to a direct path. No packets were dropped by the signature checks. Not verified: a whole race through the tunnel (`online_relay = always`).
+
+Ported but not tried: `ChangePassword`, the automatic account rename, and the rate limits under load. Not ported: their statistics page and GeoIP (belongs in `web/`). They have no in-game leaderboards.
+
+Selecting a player on the friends screen calls `0x0a/4` with their name (answered with their PID; verified: the options screen opens). Its only option, "Add to friends", calls `0x14/1` (PID, details, message), assumed `AddFriend`. Leave it unhandled: the error returns the player to the lobby, while a success reply (one `true` byte) froze the game. The game has a `TEXT_REMOVE_FRIEND` option that has not been made to appear: relationship values 0 to 3 in the friends list all showed "Add to friends". Idea: everyone is a friend by default (a server setting), with blocking managed in `web/`.
+
+Any unhandled call is answered with an error, since an unanswered one freezes the game. A game connecting again from the same port ends its old session (not verified live).
+
+Ideas: 2-player public races with a server-side mock player that quits at race start. It would have to speak the undecoded peer-to-peer protocol; logging relayed lobby traffic is the way in.
+
 On `SIGTERM`/`SIGINT` the server saves sessions and lobbies to `server_state` and restores them if restarted within 5 minutes (verified: two games in a private lobby carried on across a restart; the joiner quit, the host acknowledged the leave notification, was invited again, rejoined and raced). Killing it any other way strands them: they hang on leaving a lobby. Bump `STATE_VERSION` when the saved format changes.
 
 Not verified: public (3 player) races, play across different networks, whether notifications are required, lobby-closed notifications, and the matchmaking methods neither game has called.
@@ -42,6 +52,8 @@ Open questions:
  * `src/matchmaking.rs`: lobbies, in memory
  * `src/accounts.rs`: PostgreSQL accounts and game passwords
  * `src/relay.rs`: forwarder for both ports
+ * `src/limits.rs`: rate limits
+ * `src/tunnel.rs`: relay port of Back on Air's patch (`SPLITSECPC_TUNNEL=1`)
  * `src/racerelay.rs`: experimental server relay for race traffic
  * `web/`: Laravel for Rust app, its own crate and binary, so deploying it never restarts the game server
 

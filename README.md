@@ -56,6 +56,15 @@ This creates the account, or resets its password, and prints a new game password
 
 ## Running
 
+Optional switches, each enabled by setting it to `1`:
+
+| Variable | Effect |
+| -------- | ------ |
+| `SPLITSECPC_OPEN_REGISTRATION` | The game may create accounts and change passwords by itself (guest login), as Back on Air's `online_autologin` does. Anyone who can reach the server can then register |
+| `SPLITSECPC_TUNNEL` | Serve the relay port of Back on Air's patch (`online_relay`), two ports above the main one (`31122`) |
+
+With both on, two games patched with Back on Air signed in automatically and joined a private lobby. Their relay carried traffic only briefly before the games connected directly, so a race through it is untested.
+
 Stop the server with Ctrl+C or `SIGTERM` and it saves its sessions and lobbies to the database; started again within five minutes, it carries on with them. A server that is killed or crashes loses them, and signed-in games hang until closed.
 
 **Experimental race relay:** players normally send race traffic directly to each other. Set `SPLITSECPC_RACE_RELAY` to the server's IPv4 address, as players reach it, to carry that traffic through the server instead, on UDP ports from `31200` up. Tested on a LAN only. Do not enable it on a public server yet: it can be made to send to addresses players claim, and never frees ports.
@@ -162,7 +171,7 @@ RECV <<< 3f31310c04eb55f6010004eb55f6f5
 
 ## Thanks
 
- * [xenophobentx/back-on-air](https://github.com/xenophobentx/back-on-air) (MIT): the matchmaking, connection and delivery behaviour follows its replacement server. It is also a patch for the game with its own online server, further along than this one
+ * [xenophobentx/back-on-air](https://github.com/xenophobentx/back-on-air) (MIT): the matchmaking, connection, delivery, account creation, rate limit and tunnel behaviour is ported from its replacement server. It is also a patch for the game with its own online server, further along than this one
  * [Kinnay/NintendoClients](https://github.com/Kinnay/NintendoClients) and its wiki (PRUDP, RMC, Kerberos)
  * [michal-kapala/acb-rdv](https://github.com/michal-kapala/acb-rdv), for the formats of the older PC games
  * [dead-game-entrepreneurs/quetzal](https://github.com/dead-game-entrepreneurs/quetzal), for the older friends protocol

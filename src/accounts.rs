@@ -5,7 +5,7 @@ use std::sync::Mutex;
 
 use postgres::{Client, NoTls};
 
-use crate::crypto::{self, derive_key};
+use crate::crypto::{self, derive_key, principal_key};
 
 pub const DEFAULT_DATABASE: &str = "host=/run/postgresql user=splitsecpclive dbname=splitsecpclive";
 
@@ -42,6 +42,47 @@ pub fn generate_password() -> String {
 pub trait Accounts: Send + Sync {
     fn by_name(&self, name: &str) -> Result<Option<Account>, String>;
     fn by_pid(&self, pid: u32) -> Result<Option<Account>, String>;
+
+    /// An account asked for by the game itself, which sends the password hashed
+    /// 65000 times. False if the name is taken.
+    fn create(&self, _name: &str, _hash: [u8; 16]) -> Result<bool, String> {
+        Ok(false)
+    }
+
+    fn set_hash(&self, _pid: u32, _hash: [u8; 16]) -> Result<bool, String> {
+        Ok(false)
+    }
+}
+
+/// The names the game may create accounts under: 3 to 16 of a safe subset.
+pub fn valid_name(name: &str) -> bool {
+    const RESERVED: [&str; 8] = [
+        "guest",
+        "admin",
+        "administrator",
+        "root",
+        "system",
+        "server",
+        "quazal",
+        "moderator",
+    ];
+    (3..=16).contains(&name.len())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b" _.-".contains(&b))
+        && name.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && !name.ends_with(' ')
+        && !name.contains("  ")
+        && !RESERVED.contains(&name.to_lowercase().as_str())
+}
+
+/// The `-XYZ` suffix of a name made by Back on Air's automatic sign-in, which
+/// stays the same when the player renames themselves.
+fn automatic_tag(name: &str) -> Option<&str> {
+    let tag = name.get(name.len().checked_sub(4)?..)?;
+    let mut bytes = tag.bytes();
+    (bytes.next() == Some(b'-') && bytes.all(|b| b.is_ascii_uppercase() || b.is_ascii_digit()))
+        .then_some(tag)
 }
 
 pub struct Database {
@@ -132,7 +173,77 @@ impl Database {
     }
 }
 
+/// Names differing only in case count as the same.
+const NAME_TAKEN: &str = "SELECT 1 FROM accounts WHERE lower(username) = lower($1) AND pid <> $2";
+
 impl Accounts for Database {
+    fn create(&self, name: &str, hash: [u8; 16]) -> Result<bool, String> {
+        let error = |e: postgres::Error| e.to_string();
+        let mut client = self.client.lock().map_err(|e| e.to_string())?;
+        let mut transaction = client.transaction().map_err(error)?;
+        transaction
+            .batch_execute("LOCK TABLE accounts IN EXCLUSIVE MODE")
+            .map_err(error)?;
+        // The automatic sign-in of a renamed player: the same hash under the
+        // same tag is the same account, which is renamed.
+        let mut existing = None;
+        if let Some(tag) = automatic_tag(name) {
+            let rows = transaction
+                .query(
+                    "SELECT pid, kerberos_key FROM accounts WHERE right(username, 4) = $1",
+                    &[&tag],
+                )
+                .map_err(error)?;
+            for row in rows {
+                let account = account(row)?;
+                if account.key == principal_key(account.pid, hash) {
+                    existing = Some(account.pid as i32);
+                }
+            }
+        }
+        let own = existing.unwrap_or(0);
+        if transaction
+            .query_opt(NAME_TAKEN, &[&name, &own])
+            .map_err(error)?
+            .is_some()
+        {
+            return Ok(false);
+        }
+        match existing {
+            Some(pid) => transaction.execute(
+                "UPDATE accounts SET username = $1 WHERE pid = $2",
+                &[&name, &pid],
+            ),
+            None => {
+                let pid: i32 = transaction
+                    .query_one("SELECT nextval('account_pid')::integer", &[])
+                    .map_err(error)?
+                    .get(0);
+                let key = principal_key(pid.unsigned_abs(), hash);
+                transaction.execute(
+                    "INSERT INTO accounts (pid, username, kerberos_key) VALUES ($1, $2, $3)",
+                    &[&pid, &name, &&key[..]],
+                )
+            }
+        }
+        .map_err(error)?;
+        transaction.commit().map_err(error)?;
+        Ok(true)
+    }
+
+    fn set_hash(&self, pid: u32, hash: [u8; 16]) -> Result<bool, String> {
+        let key = principal_key(pid, hash);
+        let pid = i32::try_from(pid).map_err(|e| e.to_string())?;
+        let mut client = self.client.lock().map_err(|e| e.to_string())?;
+        client
+            .execute(
+                "UPDATE accounts SET kerberos_key = $1 WHERE pid = $2",
+                &[&&key[..], &pid],
+            )
+            .map(|rows| rows == 1)
+            .map_err(|e| e.to_string())
+    }
+
     fn by_name(&self, name: &str) -> Result<Option<Account>, String> {
         self.find(
             "SELECT pid, kerberos_key FROM accounts WHERE username = $1",
@@ -154,6 +265,53 @@ impl Accounts for Database {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Needs a migrated database: `cargo test -- --ignored`. Removes what it
+    /// creates, though player IDs are used up.
+    #[test]
+    #[ignore]
+    fn the_game_creates_renames_and_rekeys_accounts() {
+        let database = Database::connect(DEFAULT_DATABASE).unwrap();
+        let (first, renamed) = ("zz test-Q7Z", "zz other-Q7Z");
+        let clean = || {
+            let mut client = database.client.lock().unwrap();
+            client
+                .execute("DELETE FROM accounts WHERE username LIKE 'zz %-Q7Z'", &[])
+                .unwrap();
+        };
+        clean();
+        assert_eq!(database.create(first, [1; 16]), Ok(true));
+        let account = database.by_name(first).unwrap().unwrap();
+        assert_eq!(account.key, principal_key(account.pid, [1; 16]));
+        // Taken, whatever the case, unless the hash and tag show who it is.
+        assert_eq!(database.create(&first.to_uppercase(), [2; 16]), Ok(false));
+        assert_eq!(database.create(renamed, [1; 16]), Ok(true));
+        assert_eq!(database.by_name(renamed).unwrap().unwrap().pid, account.pid);
+        assert_eq!(database.set_hash(account.pid, [3; 16]), Ok(true));
+        let key = database.by_pid(account.pid).unwrap().unwrap().key;
+        assert_eq!(key, principal_key(account.pid, [3; 16]));
+        clean();
+    }
+
+    #[test]
+    fn names_the_game_may_register() {
+        for name in ["Fox", "Went The Fox", "racer-A1B", "a.b_c"] {
+            assert!(valid_name(name), "{name}");
+        }
+        for name in [
+            "ab",
+            "Guest",
+            " fox",
+            "fox ",
+            "a  b",
+            "seventeen letters",
+            "f\u{f6}x",
+        ] {
+            assert!(!valid_name(name), "{name}");
+        }
+        assert_eq!(automatic_tag("racer-A1B"), Some("-A1B"));
+        assert_eq!(automatic_tag("racer-a1b"), None);
+    }
 
     #[test]
     fn passwords_fit_the_game() {

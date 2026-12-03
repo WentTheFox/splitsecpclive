@@ -7,9 +7,11 @@
 //! notification layout are unverified.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::net::IpAddr;
 
 use crate::racerelay::RaceRelay;
 use crate::rmc::{Reader, Writer};
+use crate::tunnel::{virtual_address, VirtualAddress};
 
 /// RendezVous::InvalidGID and RendezVous::SessionFull
 const ERROR_ACCESS_DENIED: u32 = 0x8001_0006;
@@ -158,9 +160,48 @@ pub struct Matchmaking {
     gatherings: BTreeMap<u32, Gathering>,
     last_id: u32,
     stations: HashMap<u32, Vec<String>>,
+    /// Players whose patched game uses a virtual address, and the IP address
+    /// they signed in from.
+    tunnelled: HashMap<u32, (VirtualAddress, IpAddr)>,
 }
 
 impl Matchmaking {
+    /// For `Register`: if one of the game's URLs is a virtual address, returns
+    /// the URL by which alone others are to know the player.
+    pub fn bind_tunnel(&mut self, pid: u32, from: IpAddr, urls: &[String]) -> Option<String> {
+        self.tunnelled.remove(&pid);
+        let (address, port, vip) = urls.iter().find_map(|url| {
+            let (address, port) = endpoint(url)?;
+            Some((address, port, virtual_address(address)?))
+        })?;
+        self.tunnelled.insert(pid, (vip, from));
+        Some(format!(
+            "prudp:/address={address};port={port};sid=15;type=3"
+        ))
+    }
+
+    /// Whether two tunnelled games are in one gathering, so may be forwarded.
+    pub fn tunnel_pair(&self, a: (VirtualAddress, IpAddr), b: (VirtualAddress, IpAddr)) -> bool {
+        let players = |wanted| {
+            self.tunnelled
+                .iter()
+                .filter(move |&(_, &known)| known == wanted)
+                .map(|(&pid, _)| pid)
+        };
+        players(a).any(|first| {
+            players(b).any(|second| {
+                self.gatherings
+                    .values()
+                    .any(|g| g.participants.contains(&first) && g.participants.contains(&second))
+            })
+        })
+    }
+
+    /// A tunnelled player and one without cannot reach each other.
+    fn same_pool(&self, a: u32, b: u32) -> bool {
+        self.tunnelled.contains_key(&a) == self.tunnelled.contains_key(&b)
+    }
+
     /// Everything to carry over a restart.
     pub fn save(&self) -> Vec<u8> {
         let mut w = Writer::default().u32(self.last_id);
@@ -185,6 +226,10 @@ impl Matchmaking {
         w = w.u32(self.invitations.len() as u32);
         for i in &self.invitations {
             w = w.u32(i.gathering).u32(i.guest).string(&i.message);
+        }
+        w = w.u32(self.tunnelled.len() as u32);
+        for (&pid, &(vip, ip)) in &self.tunnelled {
+            w = w.u32(pid).bytes(&vip).string(&ip.to_string());
         }
         let relay = self.relay.as_ref().map(RaceRelay::save);
         w.buffer(&relay.unwrap_or_default()).0
@@ -218,6 +263,11 @@ impl Matchmaking {
                 guest: r.u32()?,
                 message: r.string()?,
             });
+        }
+        for _ in 0..r.u32()? {
+            let pid = r.u32()?;
+            let vip = r.bytes(4)?.try_into().ok()?;
+            self.tunnelled.insert(pid, (vip, r.string()?.parse().ok()?));
         }
         let saved = r.buffer()?;
         if let Some(relay) = self.relay.as_mut().filter(|_| !saved.is_empty()) {
@@ -278,7 +328,8 @@ impl Matchmaking {
     /// What `viewer` is told about where `target` is.
     pub fn stations_for(&mut self, viewer: u32, target: u32) -> Option<Vec<String>> {
         let direct = self.stations_of(target)?;
-        let Some(relay) = self.relay.as_mut().filter(|_| viewer != target) else {
+        let ours = viewer != target && !self.tunnelled.contains_key(&target);
+        let Some(relay) = self.relay.as_mut().filter(|_| ours) else {
             return Some(direct);
         };
         match relay.port(viewer, target) {
@@ -384,6 +435,10 @@ impl Matchmaking {
 
     /// Adds a participant, telling the owner.
     fn join(&mut self, pid: u32, id: u32, message: &str) -> Result<(), u32> {
+        let owner = self.gatherings.get(&id).ok_or(ERROR_INVALID_GID)?.owner;
+        if !self.same_pool(pid, owner) {
+            return Err(ERROR_ACCESS_DENIED);
+        }
         let gathering = self.gatherings.get_mut(&id).ok_or(ERROR_INVALID_GID)?;
         if gathering.participants.contains(&pid) {
             return Ok(());
@@ -418,6 +473,7 @@ impl Matchmaking {
     /// A player left: their gatherings go and their participations end.
     pub fn player_gone(&mut self, pid: u32) {
         self.stations.remove(&pid);
+        self.tunnelled.remove(&pid);
         self.invitations.retain(|i| i.guest != pid);
         self.remove_owned_by(pid);
         for id in self.gatherings.keys().copied().collect::<Vec<_>>() {
@@ -599,12 +655,18 @@ impl Matchmaking {
             // FindByType
             17 => {
                 let kind = reader.string()?;
-                self.list(reader.u32()?, reader.u32()?, |g| g.kind == kind)
+                let (offset, size) = (reader.u32()?, reader.u32()?);
+                self.list(offset, size, |g| {
+                    g.kind == kind && self.same_pool(pid, g.owner)
+                })
             }
             // FindByDescription
             18 => {
                 let text = reader.string()?;
-                self.list(reader.u32()?, reader.u32()?, |g| g.description == text)
+                let (offset, size) = (reader.u32()?, reader.u32()?);
+                self.list(offset, size, |g| {
+                    g.description == text && self.same_pool(pid, g.owner)
+                })
             }
             // FindBySingleID
             21 => {

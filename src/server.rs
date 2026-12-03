@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::io;
-use std::net::{SocketAddr, UdpSocket};
+use std::net::{IpAddr, SocketAddr, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -11,12 +11,14 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use signal_hook::consts::{SIGINT, SIGTERM};
 
-use crate::accounts::{Account, Accounts, Database};
+use crate::accounts::{self, Account, Accounts, Database};
 use crate::crypto::{self, payload_cipher};
+use crate::limits::Buckets;
 use crate::matchmaking::Matchmaking;
 use crate::prudp::*;
 use crate::racerelay::RaceRelay;
 use crate::rmc::{Reader, Request, Writer};
+use crate::tunnel::Tunnel;
 use crate::{hex, is_transient};
 
 const PROTOCOL_AUTHENTICATION: u8 = 0x0a;
@@ -25,17 +27,31 @@ const PROTOCOL_SECURE: u8 = 0x0b;
 const PROTOCOL_FRIENDS: u8 = 0x14;
 const PROTOCOL_MATCHMAKING: u8 = 0x15;
 const PROTOCOL_NOTIFICATIONS: u8 = 0x0e;
+const PROTOCOL_ACCOUNTS: u8 = 0x19;
 
 /// The principal of the secure server, which tickets are issued for.
 const SERVER_PID: u32 = 2;
+/// The account every game knows, which can only create accounts. Its password
+/// is a constant of the retail game (as found by Back on Air).
+const GUEST_PID: u32 = 100;
+const GUEST_NAME: &str = "guest";
+const GUEST_PASSWORD: &[u8] = b"h7fyctiuucf";
 
 const RESULT_OK: u32 = 0x0001_0001;
 /// RendezVous::InvalidUsername
+const ERROR_USERNAME_EXISTS: u32 = 0x8003_0066;
+const ERROR_NOT_IMPLEMENTED: u32 = 0x8001_0002;
+const ERROR_ACCESS_DENIED: u32 = 0x8001_0006;
 const ERROR_INVALID_USERNAME: u32 = 0x8003_0064;
 
 /// Larger than any message we expect, so a peer cannot fill our memory.
 const MAX_MESSAGE: usize = 64 * 1024;
-const MAX_CONNECTIONS: usize = 1024;
+const MAX_CONNECTIONS: usize = 512;
+const MAX_PER_ADDRESS: usize = 8;
+/// DATA packets kept while one before them is missing.
+const MAX_AHEAD: u16 = 32;
+/// How long a ticket may be used to connect.
+const TICKET_LIFETIME: Duration = Duration::from_secs(120);
 const RACE_RELAY_PORT: u16 = 31200;
 /// Payload bytes of one DATA packet of ours.
 const MAX_FRAGMENT: usize = 900;
@@ -65,6 +81,36 @@ pub struct Config {
     pub matchmaking: Mutex<Matchmaking>,
     /// Tell players about joins and departures. The layout is unverified.
     pub notifications: bool,
+    /// Let the game create accounts by itself.
+    pub open_registration: bool,
+}
+
+/// Per source address unless said otherwise.
+struct Limits {
+    packets: Buckets<IpAddr>,
+    connects: Buckets<IpAddr>,
+    logins: Buckets<IpAddr>,
+    /// Accounts created from one address, and by everybody.
+    creations: Buckets<IpAddr>,
+    all_creations: Buckets<()>,
+    /// Tickets for one name: a ticket lets its holder guess passwords offline.
+    names: Buckets<(String, IpAddr)>,
+    /// RMC calls, per connection.
+    calls: Buckets<(SocketAddr, u8)>,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Limits {
+            packets: Buckets::new(150.0, 300.0),
+            connects: Buckets::new(0.5, 12.0),
+            logins: Buckets::new(0.2, 8.0),
+            creations: Buckets::new(5.0 / 3600.0, 5.0),
+            all_creations: Buckets::new(500.0 / 3600.0, 500.0),
+            names: Buckets::new(0.1, 6.0),
+            calls: Buckets::new(20.0, 60.0),
+        }
+    }
 }
 
 struct Unacked {
@@ -74,6 +120,15 @@ struct Unacked {
 }
 
 struct Connection {
+    /// What the client must sign its packets with.
+    signature: [u8; 4],
+    /// The sequence ID of the client's next DATA packet.
+    expected: u16,
+    /// Set after a restart: what was sent while the server was down may never
+    /// come again, so the next DATA packet is taken as it is.
+    resync: bool,
+    /// DATA packets that arrived early, by sequence ID.
+    ahead: HashMap<u16, Packet>,
     /// Signs everything we send to this client.
     client_signature: [u8; 4],
     session: u8,
@@ -133,8 +188,23 @@ pub struct Server {
     config: Arc<Config>,
     connections: HashMap<(SocketAddr, u8), Connection>,
     outbox: Vec<(SocketAddr, Vec<u8>)>,
+    limits: Limits,
     /// Number of our latest call to a client.
     calls: u32,
+}
+
+fn unix_time() -> u32 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs() as u32)
+}
+
+/// 16 bytes as 32 hexadecimal digits.
+fn parse_hash(text: &str) -> Option<[u8; 16]> {
+    if text.len() != 32 || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    u128::from_str_radix(text, 16).ok().map(u128::to_be_bytes)
 }
 
 /// A packet going back the way `request` came.
@@ -174,6 +244,7 @@ impl Server {
             config,
             connections: HashMap::new(),
             outbox: Vec::new(),
+            limits: Limits::default(),
             calls: 0,
         }
     }
@@ -187,7 +258,26 @@ impl Server {
         packet: &Packet,
         signature: [u8; 4],
     ) -> Vec<Vec<u8>> {
+        if !self.limits.packets.allow(&peer.ip(), Instant::now()) {
+            return Vec::new();
+        }
         let key = (peer, packet.source);
+        // Everything after the SYN is signed, which is all that stands between
+        // this protocol and forged packets.
+        if packet.kind != TYPE_SYN {
+            let expected = match (packet.kind, self.connections.get(&key)) {
+                (TYPE_CONNECT, _) => signature,
+                (_, Some(connection)) => connection.signature,
+                (_, None) => {
+                    println!("DROP packet from {peer}, which is not connected");
+                    return Vec::new();
+                }
+            };
+            if packet.signature != expected {
+                println!("DROP wrongly signed packet from {peer}");
+                return Vec::new();
+            }
+        }
         if let Some(connection) = self.connections.get_mut(&key) {
             connection.last_seen = Instant::now();
             connection.last_ping = None;
@@ -206,7 +296,7 @@ impl Server {
                 vec![reply.encode()]
             }
             TYPE_CONNECT => self.connect(key, packet),
-            TYPE_DATA => self.data(key, packet),
+            TYPE_DATA => self.receive(key, packet),
             TYPE_DISCONNECT | TYPE_PING => {
                 let Some(connection) = self.connections.get(&key) else {
                     return Vec::new();
@@ -245,6 +335,8 @@ impl Server {
                 .u32(c.pid.unwrap_or(0))
                 .buffer(&c.template.encode())
                 .u16(c.ping_sequence)
+                .bytes(&c.signature)
+                .u16(c.expected)
                 .u32(c.unacked.len() as u32);
             for (&sequence, unacked) in &c.unacked {
                 w = w.u16(sequence).buffer(&unacked.datagram);
@@ -266,6 +358,8 @@ impl Server {
             let pid = Some(r.u32()?).filter(|&pid| pid != 0);
             let template = Packet::parse(r.buffer()?).ok()?;
             let ping_sequence = r.u16()?;
+            let signature = r.bytes(4)?.try_into().ok()?;
+            let expected = r.u16()?;
             let now = Instant::now();
             let mut unacked = HashMap::new();
             for _ in 0..r.u32()? {
@@ -279,6 +373,10 @@ impl Server {
                 unacked.insert(number, entry);
             }
             let connection = Connection {
+                signature,
+                expected,
+                resync: true,
+                ahead: HashMap::new(),
                 client_signature,
                 session,
                 sequence,
@@ -389,10 +487,28 @@ impl Server {
         let Some((client_signature, payload)) = packet.body.split_first_chunk::<4>() else {
             return Vec::new();
         };
-        if self.connections.len() >= MAX_CONNECTIONS {
-            self.connections.clear();
+        let repeated = self
+            .connections
+            .get(&key)
+            .is_some_and(|c| c.template == *packet);
+        if !repeated {
+            let ip = key.0.ip();
+            let from_there = self.connections.keys().filter(|k| k.0.ip() == ip).count();
+            // Several players of one household share an address.
+            if self.connections.len() >= MAX_CONNECTIONS
+                || from_there >= MAX_PER_ADDRESS
+                || !self.limits.connects.allow(&ip, Instant::now())
+            {
+                println!("{:?}: refused CONNECT from {}", self.service, key.0);
+                return Vec::new();
+            }
         }
         let mut connection = Connection {
+            signature: packet.signature,
+            // CONNECT is 1.
+            expected: packet.sequence.wrapping_add(1),
+            resync: false,
+            ahead: HashMap::new(),
             client_signature: *client_signature,
             session: packet.session,
             sequence: 0,
@@ -418,12 +534,17 @@ impl Server {
             let old: Vec<_> = self
                 .connections
                 .iter()
-                .filter(|&(&other, c)| other != key && c.pid == Some(pid))
+                .filter(|&(&other, c)| other != key && c.pid == Some(pid) && pid != GUEST_PID)
                 .map(|(&other, _)| other)
                 .collect();
             for other in old {
                 self.drop_connection(other);
             }
+        }
+        // A game that was closed without leaving connects again from the same
+        // port. Its old session is over, lobby and all.
+        if !repeated {
+            self.drop_connection(key);
         }
         self.connections.insert(key, connection);
         vec![reply_to(packet, FLAG_ACK, *client_signature, body).encode()]
@@ -447,6 +568,9 @@ impl Server {
         let mut ticket = Reader(&ticket);
         let pid = ticket.u32()?;
         let session_key = ticket.bytes(16)?;
+        if ticket.u32()? < unix_time() {
+            return None;
+        }
 
         let check = crypto::open(session_key, &check)?;
         let mut check = Reader(&check);
@@ -457,6 +581,43 @@ impl Server {
         let challenge = check.u32()?;
         let response = Writer::default().u32(4).u32(challenge.wrapping_add(1)).0;
         Some((pid, if wrapped { pack(&response) } else { response }))
+    }
+
+    /// Hands DATA packets on in the order they were sent.
+    fn receive(&mut self, key: (SocketAddr, u8), packet: &Packet) -> Vec<Vec<u8>> {
+        let Some(connection) = self.connections.get_mut(&key) else {
+            return Vec::new();
+        };
+        let behind = connection.expected.wrapping_sub(packet.sequence);
+        if std::mem::take(&mut connection.resync) && !(1..0x8000).contains(&behind) {
+            connection.expected = packet.sequence;
+        }
+        let ahead = packet.sequence.wrapping_sub(connection.expected);
+        // Behind (a repeat) is dealt with by `data`.
+        if ahead > 0 && ahead < 0x8000 {
+            let Some(&fragment) = packet.body.first() else {
+                return Vec::new();
+            };
+            if ahead > MAX_AHEAD {
+                return Vec::new();
+            }
+            connection.ahead.insert(packet.sequence, packet.clone());
+            let signature = connection.client_signature;
+            return vec![reply_to(packet, FLAG_ACK, signature, vec![fragment]).encode()];
+        }
+        let in_order = ahead == 0;
+        let mut replies = self.data(key, packet);
+        if !in_order {
+            return replies;
+        }
+        while let Some(connection) = self.connections.get_mut(&key) {
+            connection.expected = connection.expected.wrapping_add(1);
+            let Some(next) = connection.ahead.remove(&connection.expected) else {
+                break;
+            };
+            replies.extend(self.data(key, &next));
+        }
+        replies
     }
 
     fn data(&mut self, key: (SocketAddr, u8), packet: &Packet) -> Vec<Vec<u8>> {
@@ -495,6 +656,9 @@ impl Server {
         let message = std::mem::take(&mut connection.fragments);
         let pid = connection.pid;
         let request = Request::parse(&message);
+        if request.is_some() && !self.limits.calls.allow(&key, Instant::now()) {
+            return vec![ack];
+        }
         let response = match &request {
             Some(request)
                 if self.service == Service::Secure
@@ -507,6 +671,10 @@ impl Server {
             Some(request) => self.call(peer, pid, request),
             None => None,
         };
+        // A call left unanswered freezes the game for good.
+        let answered = response.is_some();
+        let response =
+            response.or_else(|| request.as_ref().map(|r| r.error(ERROR_NOT_IMPLEMENTED)));
         match &request {
             Some(r) => println!(
                 "{:?}: protocol {:#04x} method {} call {} {}{}",
@@ -515,10 +683,10 @@ impl Server {
                 r.method,
                 r.call,
                 hex(&r.parameters),
-                if response.is_some() {
+                if answered {
                     ""
                 } else {
-                    " -- TODO not answered"
+                    " -- TODO answered with an error"
                 },
             ),
             // A request has the high bit of its protocol ID set; without it,
@@ -542,17 +710,51 @@ impl Server {
         [vec![ack], replies].concat()
     }
 
-    fn call(&self, peer: SocketAddr, pid: Option<u32>, request: &Request) -> Option<Vec<u8>> {
+    fn call(&mut self, peer: SocketAddr, pid: Option<u32>, request: &Request) -> Option<Vec<u8>> {
         let mut parameters = Reader(&request.parameters);
+        let guest_may = matches!(
+            (request.protocol, request.method),
+            (PROTOCOL_SECURE, 1 | 4) | (PROTOCOL_ACCOUNTS, 1)
+        );
+        if self.service == Service::Secure && pid == Some(GUEST_PID) && !guest_may {
+            return Some(request.error(ERROR_ACCESS_DENIED));
+        }
         match (self.service, request.protocol, request.method) {
-            // Login
-            (Service::Authentication, PROTOCOL_AUTHENTICATION, 1) => {
+            // Login and LoginEx, whose extra data is not used
+            (Service::Authentication, PROTOCOL_AUTHENTICATION, 1 | 2) => {
                 let name = parameters.string()?;
-                let account = match self.config.accounts.by_name(&name) {
+                let now = Instant::now();
+                let by_name = (name.to_lowercase(), peer.ip());
+                if !self.limits.logins.allow(&peer.ip(), now)
+                    || !self.limits.names.allow(&by_name, now)
+                {
+                    println!("Login: too many attempts from {}", peer.ip());
+                    return Some(request.error(ERROR_ACCESS_DENIED));
+                }
+                let found = if name == GUEST_NAME && self.config.open_registration {
+                    let key = crypto::derive_key(GUEST_PASSWORD, GUEST_PID);
+                    Ok(Some(Account {
+                        pid: GUEST_PID,
+                        key,
+                    }))
+                } else {
+                    self.config.accounts.by_name(&name)
+                };
+                let account = match found {
                     Ok(Some(account)) => account,
                     Ok(None) => {
                         println!("Login: no account named {name:?}");
-                        return Some(request.error(ERROR_INVALID_USERNAME));
+                        // A normal answer holding the error: only then does
+                        // the game offer to create the account.
+                        let data = Writer::default()
+                            .u32(ERROR_INVALID_USERNAME)
+                            .u32(0)
+                            .buffer(&[])
+                            .string("prudp:/")
+                            .u32(0)
+                            .string("")
+                            .string("");
+                        return Some(request.success(&data.0));
                     }
                     Err(error) => {
                         eprintln!("Login: account lookup failed: {error}");
@@ -580,7 +782,17 @@ impl Server {
             }
             // RequestTicket
             (Service::Authentication, PROTOCOL_AUTHENTICATION, 3) => {
-                let account = match self.config.accounts.by_pid(parameters.u32()?) {
+                let wanted = parameters.u32()?;
+                if wanted == GUEST_PID && self.config.open_registration {
+                    let key = crypto::derive_key(GUEST_PASSWORD, GUEST_PID);
+                    let ticket = self.ticket(Account {
+                        pid: GUEST_PID,
+                        key,
+                    });
+                    let data = Writer::default().u32(RESULT_OK).buffer(&ticket);
+                    return Some(request.success(&data.0));
+                }
+                let account = match self.config.accounts.by_pid(wanted) {
                     Ok(account) => account?,
                     Err(error) => {
                         eprintln!("RequestTicket: account lookup failed: {error}");
@@ -608,10 +820,21 @@ impl Server {
                 // Ours is useless to them if it is loopback, and may be a
                 // relay's rather than the game's.
                 let mut stations = urls;
-                if !peer.ip().is_loopback() {
-                    stations.push(url.clone());
+                let mut url = url;
+                // A guest is not a player others could reach.
+                if pid != GUEST_PID {
+                    let tunnelled = self.lobbies().bind_tunnel(pid, peer.ip(), &stations);
+                    match tunnelled {
+                        // The only address anybody is told is the virtual one.
+                        Some(virtual_url) => {
+                            url = virtual_url;
+                            stations = vec![url.clone()];
+                        }
+                        None if !peer.ip().is_loopback() => stations.push(url.clone()),
+                        None => {}
+                    }
+                    self.lobbies().register_stations(pid, stations);
                 }
-                self.lobbies().register_stations(pid, stations);
                 let data = Writer::default().u32(RESULT_OK).u32(pid).string(&url);
                 Some(request.success(&data.0))
             }
@@ -635,6 +858,55 @@ impl Server {
                     },
                 );
                 Some(request.success(&data.0))
+            }
+            // CreateAccount(name, key, groups, email), asked by a guest
+            (Service::Secure, PROTOCOL_ACCOUNTS, 1) => {
+                let name = parameters.string()?;
+                let hash = parse_hash(&parameters.string()?);
+                if pid != Some(GUEST_PID) || !self.config.open_registration {
+                    return Some(request.error(ERROR_ACCESS_DENIED));
+                }
+                let result = match hash {
+                    Some(hash) if accounts::valid_name(&name) => {
+                        let now = Instant::now();
+                        if !self.limits.creations.allow(&peer.ip(), now)
+                            || !self.limits.all_creations.allow(&(), now)
+                        {
+                            ERROR_ACCESS_DENIED
+                        } else {
+                            match self.config.accounts.create(&name, hash) {
+                                Ok(true) => {
+                                    println!("CreateAccount: {name:?}");
+                                    RESULT_OK
+                                }
+                                Ok(false) => ERROR_USERNAME_EXISTS,
+                                Err(error) => {
+                                    eprintln!("CreateAccount failed: {error}");
+                                    return None;
+                                }
+                            }
+                        }
+                    }
+                    _ => ERROR_INVALID_USERNAME,
+                };
+                Some(request.success(&Writer::default().u32(result).0))
+            }
+            // ChangePassword(new key), only while the game manages its accounts
+            (Service::Secure, PROTOCOL_ACCOUNTS, 4) => {
+                let hash = parse_hash(&parameters.string()?);
+                let changed = match hash.filter(|_| self.config.open_registration) {
+                    Some(hash) => self.config.accounts.set_hash(pid?, hash).ok()?,
+                    None => false,
+                };
+                Some(request.success(&[u8::from(changed)]))
+            }
+            // GetPID(name), asked when a friend is selected. The meaning is
+            // assumed from Quazal's protocol; 0 for nobody.
+            (Service::Secure, PROTOCOL_AUTHENTICATION, 4) => {
+                let name = parameters.string()?;
+                let found = self.config.accounts.by_name(&name).ok()?;
+                let found = found.map_or(0, |account| account.pid);
+                Some(request.success(&Writer::default().u32(found).0))
             }
             // AcceptFriendship: the method number is inferred from the older
             // Quazal numbering, where the detailed list is 10 as here.
@@ -704,7 +976,8 @@ impl Server {
     /// A Kerberos ticket that only someone knowing the password can open.
     fn ticket(&self, Account { pid, key }: Account) -> Vec<u8> {
         let session_key: [u8; 16] = crypto::random();
-        let internal = Writer::default().u32(pid).bytes(&session_key);
+        let expiry = unix_time() + TICKET_LIFETIME.as_secs() as u32;
+        let internal = Writer::default().u32(pid).bytes(&session_key).u32(expiry);
         let internal = crypto::seal(&self.config.ticket_key, &internal.0);
         let ticket = Writer::default()
             .bytes(&session_key)
@@ -786,6 +1059,41 @@ fn serve(socket: UdpSocket, mut server: Server, stop: &AtomicBool) -> io::Result
     }
 }
 
+fn switched_on(variable: &str) -> bool {
+    std::env::var(variable).is_ok_and(|value| value == "1")
+}
+
+/// The relay port of Back on Air's patch.
+fn serve_tunnel(socket: UdpSocket, config: Arc<Config>, stop: &AtomicBool) -> io::Result<()> {
+    socket.set_read_timeout(Some(Duration::from_millis(500)))?;
+    let mut tunnel = Tunnel::default();
+    let mut buffer = [0; 2048];
+    while !stop.load(Ordering::Relaxed) {
+        let (length, from) = match socket.recv_from(&mut buffer) {
+            Ok(received) => received,
+            Err(error) if is_quiet(&error) => continue,
+            Err(error) => return Err(error),
+        };
+        let lobbies = config.matchmaking.lock().expect("matchmaking lock");
+        let reply = tunnel.datagram(&buffer[..length], from, Instant::now(), &|a, b| {
+            lobbies.tunnel_pair(a, b)
+        });
+        drop(lobbies);
+        if let Some((to, datagram)) = reply {
+            if let Err(error) = socket.send_to(&datagram, to) {
+                eprintln!("Tunnel: sending to {to} failed: {error}");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Nothing to receive, or nothing worth stopping for.
+fn is_quiet(error: &io::Error) -> bool {
+    let waiting = [io::ErrorKind::WouldBlock, io::ErrorKind::TimedOut];
+    is_transient(error) || waiting.contains(&error.kind())
+}
+
 /// Runs the authentication server on `listen` and the secure server one port up.
 pub fn run(listen: &str, database: &str, public_address: &str) -> io::Result<()> {
     let accounts = Database::connect(database).map_err(io::Error::other)?;
@@ -820,7 +1128,8 @@ pub fn run(listen: &str, database: &str, public_address: &str) -> io::Result<()>
         secure_port: address.port(),
         ticket_key,
         matchmaking: Mutex::new(matchmaking),
-        notifications: std::env::var("SPLITSECPC_NOTIFICATIONS").is_ok_and(|v| v == "1"),
+        notifications: switched_on("SPLITSECPC_NOTIFICATIONS"),
+        open_registration: switched_on("SPLITSECPC_OPEN_REGISTRATION"),
     });
     let mut secure_server = Server::new(Service::Secure, Arc::clone(&config));
     if let Some(state) = saved {
@@ -843,6 +1152,19 @@ pub fn run(listen: &str, database: &str, public_address: &str) -> io::Result<()>
     for signal in [SIGINT, SIGTERM] {
         signal_hook::flag::register(signal, Arc::clone(&stop))?;
     }
+    if switched_on("SPLITSECPC_TUNNEL") {
+        // The patch expects it two ports above the one the game dials.
+        let mut address = address;
+        address.set_port(address.port().saturating_add(1));
+        let socket = UdpSocket::bind(address)?;
+        println!("Tunnel for patched games on {address}");
+        let (config, stopping) = (Arc::clone(&config), Arc::clone(&stop));
+        thread::spawn(move || {
+            if let Err(error) = serve_tunnel(socket, config, &stopping) {
+                eprintln!("Tunnel stopped: {error}");
+            }
+        });
+    }
     let stopping = Arc::clone(&stop);
     let handle = thread::spawn(move || serve(secure, secure_server, &stopping));
     let authentication_server = Server::new(Service::Authentication, Arc::clone(&config));
@@ -864,7 +1186,7 @@ pub fn run(listen: &str, database: &str, public_address: &str) -> io::Result<()>
     Ok(())
 }
 
-const STATE_VERSION: u8 = 1;
+const STATE_VERSION: u8 = 3;
 
 /// What is kept in the database between two runs.
 struct SavedState {
@@ -922,6 +1244,7 @@ mod tests {
             ticket_key: [7; 16],
             matchmaking: Mutex::default(),
             notifications: false,
+            open_registration: false,
         })
     }
 
@@ -972,7 +1295,17 @@ mod tests {
         .unwrap();
         let config = config();
         let mut auth = Server::new(Service::Authentication, Arc::clone(&config));
-        auth.handle(peer(), &packet(TYPE_CONNECT, 1, vec![9; 4]), [0; 4]);
+        // Connect with the signature the captured packet was made for.
+        let connect = Packet {
+            signature: login.signature,
+            ..packet(TYPE_CONNECT, 1, vec![9; 4])
+        };
+        auth.handle(peer(), &connect, login.signature);
+        let wrongly_signed = Packet {
+            signature: [1; 4],
+            ..login.clone()
+        };
+        assert!(auth.handle(peer(), &wrongly_signed, [0; 4]).is_empty());
         let replies = auth.handle(peer(), &login, [0; 4]);
         assert_eq!(replies.len(), 2, "acknowledgement and response");
         assert_eq!(auth.handle(peer(), &login, [0; 4]), replies);
@@ -1037,6 +1370,39 @@ mod tests {
     }
 
     #[test]
+    fn a_guest_can_only_register_and_create_accounts() {
+        let mut open = config();
+        Arc::get_mut(&mut open).unwrap().open_registration = true;
+        let mut secure = Server::new(Service::Secure, open);
+        let call = |protocol, method, parameters: Writer| Request {
+            protocol,
+            call: 1,
+            method,
+            parameters: parameters.0,
+        };
+        let create = |name: &str| {
+            let parameters = Writer::default().string(name).string(&"ab".repeat(16));
+            call(PROTOCOL_ACCOUNTS, 1, parameters.u32(0).string(""))
+        };
+        let result = |response: Vec<u8>| response[response.len() - 4..].to_vec();
+
+        let friends = call(PROTOCOL_FRIENDS, 10, Writer::default().u8(1).u8(0));
+        let denied = secure.call(peer(), Some(GUEST_PID), &friends).unwrap();
+        assert_eq!(denied, friends.error(ERROR_ACCESS_DENIED));
+        let bad = secure.call(peer(), Some(GUEST_PID), &create("x")).unwrap();
+        assert_eq!(result(bad), ERROR_INVALID_USERNAME.to_le_bytes());
+        // The test accounts accept no new names.
+        let taken = secure
+            .call(peer(), Some(GUEST_PID), &create("Fox"))
+            .unwrap();
+        assert_eq!(result(taken), ERROR_USERNAME_EXISTS.to_le_bytes());
+        let player = secure.call(peer(), Some(1000), &create("Fox")).unwrap();
+        assert_eq!(player, create("Fox").error(ERROR_ACCESS_DENIED));
+        assert_eq!(parse_hash("0102"), None);
+        assert_eq!(parse_hash(&"0a".repeat(16)), Some([10; 16]));
+    }
+
+    #[test]
     fn a_restart_keeps_connections_and_lobbies() {
         let register = unhex("0f0041545647616d6553657373696f6e00590000005500000000000000000000000000000002000800010000000000000000000000000000000b0057656e74546865466f780001000000000000000000000000000000000000000000000001000000000000000000000000000000");
         let old_config = config();
@@ -1068,6 +1434,12 @@ mod tests {
             next.sequence,
             Packet::parse(&first[0]).unwrap().sequence + 1
         );
+
+        // Packet numbers lost while the server was down are not waited for.
+        let late = packet(TYPE_DATA, 40, vec![0, 1, 2]);
+        new.handle(peer(), &late, [0; 4]);
+        let connection = new.connections.values().next().unwrap();
+        assert_eq!((connection.expected, connection.ahead.len()), (41, 0));
     }
 
     #[test]
