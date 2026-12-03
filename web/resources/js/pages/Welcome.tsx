@@ -1,4 +1,5 @@
 import { Link, usePage } from '@inertiajs/react';
+import { LogIn, UserPlus } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 
 import laravel from '../../images/laravel.svg';
@@ -13,29 +14,30 @@ export default function Welcome({ laravelVersion }: Props) {
     const { name } = usePage<{ name: string }>().props;
 
     return (
-        <>
-            <div className="relative flex min-h-screen flex-col items-center justify-center overflow-hidden bg-white text-[#706f6c]">
-                <Terrain />
+        <div className="position-relative d-flex flex-column align-items-center justify-content-center min-vh-100 overflow-hidden bg-white">
+            <Terrain />
 
-                <header className="relative flex flex-col items-center gap-4 rounded-lg bg-zinc-950/70 px-8 py-6 text-center text-zinc-100">
-                    <h1 className="text-2xl font-semibold">{name}</h1>
-                    <nav className="flex gap-4 text-sm underline">
-                        <Link href="/register">Create an account</Link>
-                        <Link href="/login">Sign in</Link>
+            <header className="position-relative card text-center m-3">
+                <div className="card-body px-4">
+                    <h1 className="h3 mb-3">{name}</h1>
+                    <nav className="d-flex flex-wrap justify-content-center gap-2">
+                        <Link href="/register" className="btn btn-primary d-inline-flex align-items-center gap-2">
+                            <UserPlus size={16} aria-hidden />
+                            Create an account
+                        </Link>
+                        <Link href="/login" className="btn btn-outline-light d-inline-flex align-items-center gap-2">
+                            <LogIn size={16} aria-hidden />
+                            Sign in
+                        </Link>
                     </nav>
-                </header>
+                </div>
+            </header>
 
-                <footer className="absolute inset-x-0 bottom-6 flex flex-col items-center gap-3 px-6 text-center">
-                    <Disclaimer className="rounded bg-zinc-950/70 px-3 py-2 text-zinc-300" />
-                    <img
-                        src={laravel}
-                        alt="Laravel"
-                        title={`Laravel for Rust v${laravelVersion}`}
-                        className="h-6 w-auto opacity-65"
-                    />
-                </footer>
-            </div>
-        </>
+            <footer className="position-absolute bottom-0 start-0 end-0 d-flex flex-column align-items-center gap-2 p-3 text-center">
+                <Disclaimer className="card px-3 py-2 mb-0" />
+                <img src={laravel} alt="Laravel" title={`Laravel for Rust v${laravelVersion}`} height={24} />
+            </footer>
+        </div>
     );
 }
 
@@ -69,13 +71,8 @@ function Terrain() {
 
     return (
         <>
-            {!rendering && (
-                <div
-                    className="absolute inset-0 bg-cover bg-top bg-no-repeat opacity-20"
-                    style={{ backgroundImage: `url(${sky})` }}
-                />
-            )}
-            <canvas ref={canvas} aria-hidden className="pointer-events-none absolute inset-0 size-full" />
+            {!rendering && <div className="welcome-sky" style={{ backgroundImage: `url(${sky})` }} />}
+            <canvas ref={canvas} aria-hidden className="welcome-canvas" />
         </>
     );
 }

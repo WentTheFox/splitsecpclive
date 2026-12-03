@@ -1,10 +1,11 @@
+import 'bootstrap/dist/css/bootstrap.min.css';
 import '../css/app.css';
 import { createInertiaApp, router } from '@inertiajs/react';
 
 void createInertiaApp({
     serverHead: true,
     progress: {
-        color: '#F53003',
+        color: '#ea580c',
     },
 });
 

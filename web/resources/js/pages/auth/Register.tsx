@@ -1,11 +1,12 @@
 import { Form, Link } from '@inertiajs/react';
+import { UserPlus } from 'lucide-react';
 
-import Layout, { Button, Field } from '../../components/Layout';
+import Layout, { Field, SubmitButton } from '../../components/Layout';
 
 export default function Register() {
     return (
         <Layout title="Create a website account">
-            <Form action="/register" method="post" className="flex flex-col gap-4">
+            <Form action="/register" method="post">
                 {({ errors, processing }) => (
                     <>
                         <Field label="Name" name="name" autoComplete="nickname" required error={errors.name} />
@@ -32,11 +33,14 @@ export default function Register() {
                             autoComplete="new-password"
                             required
                         />
-                        <Button disabled={processing}>Create account</Button>
+                        <SubmitButton disabled={processing}>
+                            <UserPlus size={16} aria-hidden />
+                            Create account
+                        </SubmitButton>
                     </>
                 )}
             </Form>
-            <Link href="/login" className="text-sm underline">
+            <Link href="/login" className="d-inline-block mt-3">
                 I already have an account
             </Link>
         </Layout>

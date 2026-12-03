@@ -1,11 +1,12 @@
 import { Form } from '@inertiajs/react';
+import { Mail } from 'lucide-react';
 
-import Layout, { Button, Field } from '../../components/Layout';
+import Layout, { Field, SubmitButton } from '../../components/Layout';
 
 export default function ForgotPassword() {
     return (
         <Layout title="Reset your website password">
-            <Form action="/forgot-password" method="post" className="flex flex-col gap-4">
+            <Form action="/forgot-password" method="post">
                 {({ errors, processing }) => (
                     <>
                         <Field
@@ -16,7 +17,10 @@ export default function ForgotPassword() {
                             required
                             error={errors.email}
                         />
-                        <Button disabled={processing}>Send reset link</Button>
+                        <SubmitButton disabled={processing}>
+                            <Mail size={16} aria-hidden />
+                            Send reset link
+                        </SubmitButton>
                     </>
                 )}
             </Form>

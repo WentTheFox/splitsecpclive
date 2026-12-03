@@ -1,9 +1,11 @@
 import { router, usePage } from '@inertiajs/react';
+import { KeyRound } from 'lucide-react';
 import { useState } from 'react';
 import type { FormEvent } from 'react';
+import { Alert } from 'reactstrap';
 
 import { derive } from '../lib/backOnAir';
-import { Button, Field } from './Layout';
+import { Field, SubmitButton } from './Layout';
 
 export default function ClaimByKeyFile({ steamId: linked }: { steamId: string }) {
     const { errors } = usePage<{ errors: { keyfile?: { tag?: string } } }>().props;
@@ -26,9 +28,11 @@ export default function ClaimByKeyFile({ steamId: linked }: { steamId: string })
         }
     };
 
+    const failure = problem ?? errors.keyfile?.tag;
+
     return (
-        <form onSubmit={(event) => void submit(event)} className="flex flex-col gap-3">
-            <p className="text-sm text-zinc-400">
+        <form onSubmit={(event) => void submit(event)}>
+            <p className="small text-secondary">
                 Back on Air keeps your account in <code>splitsecond-online.key</code> in the game folder. The file stays
                 in your browser: only what is derived from it is sent.
             </p>
@@ -40,15 +44,20 @@ export default function ClaimByKeyFile({ steamId: linked }: { steamId: string })
                 maxLength={17}
                 defaultValue={linked}
             />
-            <p className="text-xs text-zinc-500">
+            <p className="small text-secondary">
                 Linking Steam above fills this in. It is also the number in your Steam profile address,
                 steamcommunity.com/profiles/…, and is listed in Steam&apos;s config/loginusers.vdf. Leave it empty only
                 if the patch found no Steam account.
             </p>
-            {(problem ?? errors.keyfile?.tag) && (
-                <p className="text-sm text-red-400">{problem ?? errors.keyfile?.tag}</p>
+            {failure && (
+                <Alert color="danger" fade={false}>
+                    {failure}
+                </Alert>
             )}
-            <Button>Link with key file</Button>
+            <SubmitButton>
+                <KeyRound size={16} aria-hidden />
+                Link with key file
+            </SubmitButton>
         </form>
     );
 }

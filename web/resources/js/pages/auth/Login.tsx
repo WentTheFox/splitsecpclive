@@ -1,11 +1,13 @@
 import { Form, Link } from '@inertiajs/react';
+import { LogIn } from 'lucide-react';
+import { FormGroup, Input, Label } from 'reactstrap';
 
-import Layout, { Button, Field } from '../../components/Layout';
+import Layout, { Field, SubmitButton } from '../../components/Layout';
 
 export default function Login() {
     return (
         <Layout title="Sign in">
-            <Form action="/login" method="post" className="flex flex-col gap-4">
+            <Form action="/login" method="post">
                 {({ errors, processing }) => (
                     <>
                         <Field
@@ -24,14 +26,20 @@ export default function Login() {
                             required
                             error={errors.password}
                         />
-                        <label className="flex items-center gap-2 text-sm">
-                            <input type="checkbox" name="remember" value="1" /> Remember me
-                        </label>
-                        <Button disabled={processing}>Sign in</Button>
+                        <FormGroup check className="mb-3">
+                            <Input id="remember" type="checkbox" name="remember" value="1" />
+                            <Label check for="remember">
+                                Remember me
+                            </Label>
+                        </FormGroup>
+                        <SubmitButton disabled={processing}>
+                            <LogIn size={16} aria-hidden />
+                            Sign in
+                        </SubmitButton>
                     </>
                 )}
             </Form>
-            <div className="flex gap-4 text-sm underline">
+            <div className="d-flex gap-3 mt-3">
                 <Link href="/register">Create an account</Link>
                 <Link href="/forgot-password">Forgot your password?</Link>
             </div>

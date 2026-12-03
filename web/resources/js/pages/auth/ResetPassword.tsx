@@ -1,11 +1,12 @@
 import { Form } from '@inertiajs/react';
+import { Save } from 'lucide-react';
 
-import Layout, { Button, Field } from '../../components/Layout';
+import Layout, { Field, SubmitButton } from '../../components/Layout';
 
 export default function ResetPassword({ token, email }: { token: string; email: string }) {
     return (
         <Layout title="Choose a new website password">
-            <Form action="/reset-password" method="post" className="flex flex-col gap-4">
+            <Form action="/reset-password" method="post">
                 {({ errors, processing }) => (
                     <>
                         <input type="hidden" name="token" value={token} />
@@ -33,7 +34,10 @@ export default function ResetPassword({ token, email }: { token: string; email: 
                             autoComplete="new-password"
                             required
                         />
-                        <Button disabled={processing}>Save password</Button>
+                        <SubmitButton disabled={processing}>
+                            <Save size={16} aria-hidden />
+                            Save password
+                        </SubmitButton>
                     </>
                 )}
             </Form>
