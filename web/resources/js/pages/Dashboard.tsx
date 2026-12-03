@@ -1,5 +1,5 @@
 import { Form, Link, usePage } from '@inertiajs/react';
-import { Ban, Gamepad2, KeyRound, Link2, LogOut, Plus, RefreshCw, Unlink, Users } from 'lucide-react';
+import { Ban, Gamepad2, KeyRound, Link2, LogOut, Plus, RefreshCw, ShieldCheck, Unlink, Users } from 'lucide-react';
 import { Alert, ListGroup, ListGroupItem } from 'reactstrap';
 
 import ClaimByKeyFile from '../components/ClaimByKeyFile';
@@ -149,6 +149,11 @@ export default function Dashboard({ accounts, blocks, steamId }: Props) {
                     ))}
                 </ListGroup>
             </Section>
+
+            <Link href="/security" className={`d-flex align-items-center gap-2 mb-2`}>
+                <ShieldCheck size={16} aria-hidden />
+                Security
+            </Link>
 
             <Link href="/logout" method="post" as="button" className={`btn btn-link px-0 ${iconButton}`}>
                 <LogOut size={16} aria-hidden />

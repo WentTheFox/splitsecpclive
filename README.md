@@ -9,6 +9,8 @@ This is an unofficial community project, not affiliated with or endorsed by Disn
 
 The website's public `/statistics` page shows players and lobbies at the moment and daily totals for 30 days, without names. The game server records them (`src/stats.rs`).
 
+Website accounts can turn on two-factor sign-in with an authenticator app (`/security`), with recovery codes; it does not apply to signing in to the game. The authenticator secret is encrypted with `APP_KEY`, so changing that key breaks it.
+
 ## How it works
 
 The game looks for its server at `splitsecpclive.quazal.net`, UDP port `31120`. That name currently resolves to `127.0.0.1` in public DNS, so the game talks to your own machine without being modified. You can answer it there with the server, or run the relay to forward the traffic to a server elsewhere:
