@@ -7,7 +7,14 @@ interface Account {
     username: string;
 }
 
-export default function Dashboard({ accounts }: { accounts: Account[] }) {
+interface Block {
+    pid: number;
+    blocked_pid: number;
+    account: string;
+    blocked: string;
+}
+
+export default function Dashboard({ accounts, blocks }: { accounts: Account[]; blocks: Block[] }) {
     const { gamePassword } = usePage<{ gamePassword?: { account: string; password: string } | null }>().props;
 
     return (
@@ -77,6 +84,29 @@ export default function Dashboard({ accounts }: { accounts: Account[] }) {
                     </>
                 )}
             </Form>
+
+            <h2 className="text-lg font-medium">Blocked players</h2>
+            <p className="text-sm text-zinc-400">
+                Removing a friend in the game blocks them: no friends list or invitations between you.
+            </p>
+            {blocks.length === 0 && <p className="text-sm text-zinc-400">Nobody is blocked.</p>}
+            <ul className="flex flex-col gap-2">
+                {blocks.map((block) => (
+                    <li
+                        key={`${block.pid}-${block.blocked_pid}`}
+                        className="flex items-center justify-between rounded border border-zinc-800 p-3"
+                    >
+                        <span>
+                            {block.blocked} <span className="text-zinc-500">blocked by {block.account}</span>
+                        </span>
+                        <Form action="/blocks/lift" method="post">
+                            <input type="hidden" name="pid" value={block.pid} />
+                            <input type="hidden" name="blocked_pid" value={block.blocked_pid} />
+                            <Button>Unblock</Button>
+                        </Form>
+                    </li>
+                ))}
+            </ul>
 
             <Link href="/logout" method="post" as="button" className="self-start text-sm underline">
                 Sign out

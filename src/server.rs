@@ -1355,6 +1355,18 @@ pub fn run(listen: &str, database: &str, public_address: &str) -> io::Result<()>
         notifications: switched_on("SPLITSECPC_NOTIFICATIONS"),
         open_registration: switched_on("SPLITSECPC_OPEN_REGISTRATION"),
     });
+    let (watched, url) = (Arc::clone(&config), database.to_string());
+    thread::spawn(move || loop {
+        let result = accounts::watch_blocks(&url, |blocks| {
+            let mut lobbies = watched.matchmaking.lock().expect("lobby lock");
+            lobbies.replace_blocks(blocks);
+        });
+        if let Err(error) = result {
+            log_warn!("Blocks: no longer watching the database: {error}");
+        }
+        // Only reached when the connection failed: wait before trying again.
+        thread::sleep(Duration::from_secs(5));
+    });
     let mut secure_server = Server::new(Service::Secure, Arc::clone(&config));
     if let Some(state) = saved {
         let lobbies = secure_server.lobbies().restore(&state.matchmaking);

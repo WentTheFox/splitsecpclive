@@ -113,3 +113,38 @@ async fn only_the_owner_gets_a_new_game_password(app: Application) -> laravel::R
 
     Ok(())
 }
+
+#[laravel::test]
+async fn only_the_one_who_blocked_can_lift_it(app: Application) -> laravel::Result<()> {
+    let owner = User::factory().create().await?;
+    let other = User::factory().create().await?;
+    for (user, name) in [(&owner, "Mine"), (&other, "Theirs")] {
+        app.post("/game-accounts")
+            .acting_as(user)
+            .form([("username", name)])
+            .await;
+    }
+    let (pid, blocked) = (key_of("Mine").await?.0, key_of("Theirs").await?.0);
+    db::query!("INSERT INTO blocks (pid, blocked_pid) VALUES ({pid}, {blocked})")
+        .insert()
+        .await?;
+    let form = [("pid", pid.to_string()), ("blocked_pid", blocked.to_string())];
+    let left = || async { db::query!("SELECT COUNT(*) FROM blocks").scalar::<i64>().await };
+
+    app.get("/dashboard").acting_as(&owner).await.assert_ok();
+    app.post("/blocks/lift")
+        .acting_as(&other)
+        .form(form.clone())
+        .await
+        .assert_not_found();
+    assert_eq!(left().await?, Some(1));
+
+    app.post("/blocks/lift")
+        .acting_as(&owner)
+        .form(form)
+        .await
+        .assert_redirect_to("/dashboard");
+    assert_eq!(left().await?, Some(0));
+
+    Ok(())
+}

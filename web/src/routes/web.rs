@@ -24,6 +24,7 @@ pub fn routes(route: &mut Router) {
         route.post("/game-accounts", dashboard::create);
         route.post("/game-accounts/claim", dashboard::claim);
         route.post("/game-accounts/password", dashboard::reset_password);
+        route.post("/blocks/lift", dashboard::unblock);
     });
 
     route

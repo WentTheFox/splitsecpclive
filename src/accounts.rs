@@ -4,6 +4,7 @@
 use std::sync::Mutex;
 
 use crate::metrics::Timer;
+use postgres::fallible_iterator::FallibleIterator;
 use postgres::{Client, NoTls};
 
 use crate::crypto::{self, derive_key, principal_key};
@@ -183,6 +184,26 @@ impl Database {
     }
 }
 
+/// Calls `changed` with every stored block, now and whenever the database says
+/// they changed. Blocks on its own connection; returns when that fails.
+pub fn watch_blocks(url: &str, mut changed: impl FnMut(Vec<(u32, u32)>)) -> Result<(), String> {
+    let database = Database::connect(url).map_err(|e| e.to_string())?;
+    let mut listener = Client::connect(url, NoTls).map_err(|e| e.to_string())?;
+    listener
+        .batch_execute("LISTEN blocks")
+        .map_err(|e| e.to_string())?;
+    loop {
+        // Read after listening, so that no change falls between the two.
+        changed(database.blocks()?);
+        let mut notifications = listener.notifications();
+        let mut waiting = notifications.blocking_iter();
+        waiting
+            .next()
+            .map_err(|e| e.to_string())?
+            .ok_or("the database closed the connection")?;
+    }
+}
+
 /// Names differing only in case count as the same.
 const NAME_TAKEN: &str = "SELECT 1 FROM accounts WHERE lower(username) = lower($1) AND pid <> $2";
 
@@ -315,12 +336,16 @@ impl Accounts for Database {
 mod tests {
     use super::*;
 
+    fn test_database() -> String {
+        std::env::var("SPLITSECPC_DATABASE").unwrap_or_else(|_| DEFAULT_DATABASE.to_string())
+    }
+
     /// Needs a migrated database: `cargo test -- --ignored`. Removes what it
     /// creates, though player IDs are used up.
     #[test]
     #[ignore]
     fn the_game_creates_renames_and_rekeys_accounts() {
-        let database = Database::connect(DEFAULT_DATABASE).unwrap();
+        let database = Database::connect(&test_database()).unwrap();
         let (first, renamed) = ("zz test-Q7Z", "zz other-Q7Z");
         let clean = || {
             let mut client = database.client.lock().unwrap();
@@ -345,7 +370,7 @@ mod tests {
     #[test]
     #[ignore]
     fn blocks_are_stored_once_and_removed() {
-        let database = Database::connect(DEFAULT_DATABASE).unwrap();
+        let database = Database::connect(&test_database()).unwrap();
         // Player IDs no account has.
         let pair = (2_000_000_001, 2_000_000_002);
         for _ in 0..2 {
@@ -357,6 +382,26 @@ mod tests {
         assert!(!database.blocks().unwrap().contains(&pair));
     }
 
+    #[test]
+    #[ignore]
+    fn block_changes_are_announced() {
+        let (sender, seen) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            watch_blocks(&test_database(), |blocks| drop(sender.send(blocks)))
+        });
+        let wait = std::time::Duration::from_secs(5);
+        let pair = (2_000_000_003, 2_000_000_004);
+        // Other tests change blocks too, so wait for the state asked for.
+        let until = |stored: bool| {
+            while seen.recv_timeout(wait).unwrap().contains(&pair) != stored {}
+        };
+        seen.recv_timeout(wait).unwrap();
+        let database = Database::connect(&test_database()).unwrap();
+        database.set_block(pair.0, pair.1, true).unwrap();
+        until(true);
+        database.set_block(pair.0, pair.1, false).unwrap();
+        until(false);
+    }
     #[test]
     fn names_the_game_may_register() {
         for name in ["Fox", "Went The Fox", "racer-A1B", "a.b_c"] {

@@ -20,6 +20,22 @@ struct GameAccount {
     username: String,
 }
 
+/// Someone one of the user's game accounts has blocked.
+#[derive(db::FromRow, serde::Serialize)]
+struct Block {
+    pid: i32,
+    blocked_pid: i32,
+    account: String,
+    blocked: String,
+}
+
+#[laravel::input]
+#[validate(authenticated)]
+pub struct Unblock {
+    pid: i32,
+    blocked_pid: i32,
+}
+
 #[laravel::input]
 #[validate(authenticated)]
 pub struct NewAccount {
@@ -49,7 +65,35 @@ pub async fn show(user: Authenticated<User>) -> laravel::Result<Page> {
         .select_as::<GameAccount>()
         .await?;
 
-    Ok(inertia::render("Dashboard", props! { accounts }))
+    let blocks = db::query!(
+        "SELECT blocks.pid, blocks.blocked_pid, mine.username AS account, other.username AS blocked
+         FROM blocks
+         JOIN accounts AS mine ON mine.pid = blocks.pid
+         JOIN accounts AS other ON other.pid = blocks.blocked_pid
+         WHERE mine.user_id = {user_id}
+         ORDER BY mine.username, other.username"
+    )
+    .select_as::<Block>()
+    .await?;
+
+    Ok(inertia::render("Dashboard", props! { accounts, blocks }))
+}
+
+/// Lifts a block one of the user's accounts made. The game server hears of it
+/// from the database.
+pub async fn unblock(user: Authenticated<User>, Valid(form): Valid<Unblock>) -> laravel::Result<Redirect> {
+    let (user_id, pid, blocked_pid) = (user.id as i64, form.pid, form.blocked_pid);
+    let lifted = db::query!(
+        "DELETE FROM blocks WHERE pid = {pid} AND blocked_pid = {blocked_pid}
+         AND pid IN (SELECT pid FROM accounts WHERE user_id = {user_id})"
+    )
+    .delete()
+    .await?;
+    if lifted == 0 {
+        laravel::abort!(404);
+    }
+
+    Ok(redirect!(show).with("status", "Unblocked."))
 }
 
 /// Derives a game key away from the async workers: it takes 65,000 hashes.

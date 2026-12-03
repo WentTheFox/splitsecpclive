@@ -410,6 +410,23 @@ impl Matchmaking {
         });
     }
 
+    /// Takes over the stored blocks, after they were changed elsewhere.
+    pub fn replace_blocks(&mut self, stored: impl IntoIterator<Item = (u32, u32)>) {
+        let stored: Vec<(u32, u32)> = stored.into_iter().collect();
+        let lifted: Vec<(u32, u32)> = self
+            .blocks
+            .iter()
+            .filter(|block| !stored.contains(block))
+            .copied()
+            .collect();
+        for (pid, other) in lifted {
+            self.set_block(pid, other, false);
+        }
+        for (pid, other) in stored {
+            self.set_block(pid, other, true);
+        }
+    }
+
     /// The friends list: everybody else who is signed in and not blocked. Asked for
     /// pending requests (type 2), those already accepted are left out, as the
     /// game accepts whatever it is given there. The layout
@@ -808,6 +825,12 @@ mod tests {
         let join = Writer::default().bytes(&id).string("");
         // Public lobbies are not affected.
         assert_eq!(lobby.call(1001, 11, &join.0), Some(Ok(vec![1])));
+
+        // As reloaded after a change made on the website.
+        lobby.replace_blocks([]);
+        assert!(!lobby.hidden_by(1000, 1001));
+        lobby.replace_blocks([(1001, 1000)]);
+        assert!(lobby.hidden_by(1000, 1001));
 
         // Only the player who blocked can lift it.
         lobby.set_block(1000, 1001, false);
