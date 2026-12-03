@@ -1,4 +1,4 @@
-# splitsecpclive
+# splitsecpclive/server
 
 **Split/Second Community Multiplayer Server**: a self-hostable multiplayer server and relay for [Split/Second](https://store.steampowered.com/app/297860/SplitSecond/), whose original servers were shut down relatively soon after launch.
 
