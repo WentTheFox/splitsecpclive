@@ -9,16 +9,6 @@ use crate::crypto::{self, derive_key};
 
 pub const DEFAULT_DATABASE: &str = "host=/run/postgresql user=splitsecpclive dbname=splitsecpclive";
 
-/// PIDs below 1000 are reserved for Quazal's own principals.
-const SCHEMA: &str = "
-    CREATE SEQUENCE IF NOT EXISTS account_pid START 1000 MAXVALUE 2147483647;
-    CREATE TABLE IF NOT EXISTS accounts (
-        pid integer PRIMARY KEY,
-        username text NOT NULL UNIQUE,
-        kerberos_key bytea NOT NULL CHECK (length(kerberos_key) = 16),
-        created_at timestamptz NOT NULL DEFAULT now()
-    );";
-
 /// The game's password field takes this many characters.
 pub const MAX_PASSWORD: usize = 16;
 
@@ -70,8 +60,8 @@ fn account(row: postgres::Row) -> Result<Account, String> {
 
 impl Database {
     pub fn connect(url: &str) -> Result<Self, postgres::Error> {
-        let mut client = Client::connect(url, NoTls)?;
-        client.batch_execute(SCHEMA)?;
+        // The tables come from the migrations in `web/`.
+        let client = Client::connect(url, NoTls)?;
         Ok(Database {
             url: url.to_string(),
             client: Mutex::new(client),
@@ -100,6 +90,29 @@ impl Database {
         )?;
         transaction.commit()?;
         Ok(account)
+    }
+
+    /// Keeps the server's state for its next start.
+    pub fn save_state(&self, data: &[u8]) -> Result<(), postgres::Error> {
+        let mut client = self.client.lock().expect("database lock");
+        client.execute(
+            "INSERT INTO server_state (id, data, saved_at) VALUES (1, $1, LOCALTIMESTAMP)
+             ON CONFLICT (id) DO UPDATE SET data = excluded.data, saved_at = excluded.saved_at",
+            &[&data],
+        )?;
+        Ok(())
+    }
+
+    /// Removes the saved state, returning it if it is recent enough for games
+    /// to still be waiting.
+    pub fn take_state(&self) -> Result<Option<Vec<u8>>, postgres::Error> {
+        let mut client = self.client.lock().expect("database lock");
+        let row = client.query_opt(
+            "DELETE FROM server_state WHERE id = 1
+             RETURNING data, saved_at > LOCALTIMESTAMP - interval '5 minutes'",
+            &[],
+        )?;
+        Ok(row.filter(|row| row.get(1)).map(|row| row.get(0)))
     }
 
     fn find(

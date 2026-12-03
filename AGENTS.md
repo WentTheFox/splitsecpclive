@@ -16,17 +16,21 @@ That race finished with results listing both players (one as DNF when the countd
 
 Both games then returned to the lobby, and a second race started from it.
 
-Not verified: public (3 player) races, play across different networks, whether notifications are required, leave and lobby-closed notifications, and the matchmaking methods neither game has called.
+Also verified: with direct game-to-game traffic blocked by firewall, `SPLITSECPC_RACE_RELAY` (`src/racerelay.rs`) carried a lobby and a race between the two machines on one LAN. So the games need no patch to be relayed, at least there. Not verified across routers.
+
+On `SIGTERM`/`SIGINT` the server saves sessions and lobbies to `server_state` and restores them if restarted within 5 minutes (verified: two games in a private lobby carried on across a restart; the joiner quit, the host acknowledged the leave notification, was invited again, rejoined and raced). Killing it any other way strands them: they hang on leaving a lobby. Bump `STATE_VERSION` when the saved format changes.
+
+Not verified: public (3 player) races, play across different networks, whether notifications are required, lobby-closed notifications, and the matchmaking methods neither game has called.
 
 Constraints:
 
  * The game's password field takes at most 16 characters, rejects some special characters and can't be pasted into.
  * `Login` carries no password, so the server stores the derived Kerberos key, one per username.
- * Planned, not started: a web service (Laravel for Rust) with registration, 2FA and passkeys that issues these game passwords. "Sign in through Steam" (OpenID 2.0) is wanted there; it can't authenticate the game itself.
+ * Planned: registration, 2FA and passkeys in `web/`, issuing these game passwords (so far only the framework skeleton and migrations). "Sign in through Steam" (OpenID 2.0) is wanted there; it can't authenticate the game itself.
 
 Open questions:
 
- * Across routers, the direct race connection may need NAT traversal or a relay.
+ * Across routers, the race relay is untested; the direct connection may need NAT traversal.
 
 ## Layout
 
@@ -38,10 +42,14 @@ Open questions:
  * `src/matchmaking.rs`: lobbies, in memory
  * `src/accounts.rs`: PostgreSQL accounts and game passwords
  * `src/relay.rs`: forwarder for both ports
+ * `src/racerelay.rs`: experimental server relay for race traffic
+ * `web/`: Laravel for Rust app, its own crate and binary, so deploying it never restarts the game server
 
 ## Conventions
 
- * Rust, with few external crates. The original JavaScript experiment was deliberately replaced; it's only in git history.
+ * All database schema changes are Laravel migrations in `web/database/migrations`; the game server never creates tables.
+ * `cargo test` in `web/` needs a database role with CREATEDB; the local `splitsecpclive` role lacks it, so those tests have not passed here.
+ * Rust, with few external crates (in the game server). The original JavaScript experiment was deliberately replaced; it's only in git history.
  * Before finishing a change: `cargo fmt --check`, `cargo clippy --all-targets` and `cargo test`.
  * The captures in `src/prudp.rs` are real packets sent by the game and must round-trip byte for byte. Never edit them to make a test pass; add new ones as they are captured.
  * Mark protocol claims as verified (seen from the game) or assumed, in comments and docs.

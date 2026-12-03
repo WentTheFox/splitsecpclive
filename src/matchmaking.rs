@@ -8,6 +8,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use crate::racerelay::RaceRelay;
 use crate::rmc::{Reader, Writer};
 
 /// RendezVous::InvalidGID and RendezVous::SessionFull
@@ -141,10 +142,16 @@ fn read_pids(reader: &mut Reader) -> Option<Vec<u32>> {
     (0..count).map(|_| reader.u32()).collect()
 }
 
+fn read_pids_unbounded(reader: &mut Reader) -> Option<Vec<u32>> {
+    (0..reader.u32()?).map(|_| reader.u32()).collect()
+}
+
 #[derive(Default)]
 pub struct Matchmaking {
     invitations: Vec<Invitation>,
     names: HashMap<u32, String>,
+    /// Set to send players' traffic to each other through us.
+    pub relay: Option<RaceRelay>,
     /// Who accepted whom, stored both ways.
     friendships: HashSet<(u32, u32)>,
     notices: Vec<Notice>,
@@ -154,14 +161,103 @@ pub struct Matchmaking {
 }
 
 impl Matchmaking {
+    /// Everything to carry over a restart.
+    pub fn save(&self) -> Vec<u8> {
+        let mut w = Writer::default().u32(self.last_id);
+        w = w.u32(self.gatherings.len() as u32);
+        for gathering in self.gatherings.values() {
+            w = gathering.write(w).u32(gathering.participants.len() as u32);
+            w = gathering.participants.iter().fold(w, |w, &pid| w.u32(pid));
+        }
+        w = w.u32(self.stations.len() as u32);
+        for (&pid, urls) in &self.stations {
+            w = w.u32(pid).u32(urls.len() as u32);
+            w = urls.iter().fold(w, |w, url| w.string(url));
+        }
+        w = w.u32(self.names.len() as u32);
+        for (&pid, name) in &self.names {
+            w = w.u32(pid).string(name);
+        }
+        w = w.u32(self.friendships.len() as u32);
+        for &(a, b) in &self.friendships {
+            w = w.u32(a).u32(b);
+        }
+        w = w.u32(self.invitations.len() as u32);
+        for i in &self.invitations {
+            w = w.u32(i.gathering).u32(i.guest).string(&i.message);
+        }
+        let relay = self.relay.as_ref().map(RaceRelay::save);
+        w.buffer(&relay.unwrap_or_default()).0
+    }
+
+    /// Reads what `save` wrote. `None` if it is damaged.
+    pub fn restore(&mut self, data: &[u8]) -> Option<()> {
+        let mut r = Reader(data);
+        self.last_id = r.u32()?;
+        for _ in 0..r.u32()? {
+            let mut gathering = Gathering::read(&mut r)?;
+            gathering.participants = read_pids_unbounded(&mut r)?;
+            self.gatherings.insert(gathering.id, gathering);
+        }
+        for _ in 0..r.u32()? {
+            let pid = r.u32()?;
+            let urls = (0..r.u32()?)
+                .map(|_| r.string())
+                .collect::<Option<Vec<_>>>()?;
+            self.register_stations(pid, urls);
+        }
+        for _ in 0..r.u32()? {
+            self.names.insert(r.u32()?, r.string()?);
+        }
+        for _ in 0..r.u32()? {
+            self.friendships.insert((r.u32()?, r.u32()?));
+        }
+        for _ in 0..r.u32()? {
+            self.invitations.push(Invitation {
+                gathering: r.u32()?,
+                guest: r.u32()?,
+                message: r.string()?,
+            });
+        }
+        let saved = r.buffer()?;
+        if let Some(relay) = self.relay.as_mut().filter(|_| !saved.is_empty()) {
+            relay.restore(saved)?;
+        }
+        Some(())
+    }
+
     /// Remembers where a player can be reached, from `Register`.
     pub fn register_stations(&mut self, pid: u32, urls: Vec<String>) {
+        if let Some(relay) = &mut self.relay {
+            let addresses = urls
+                .iter()
+                .filter_map(|url| endpoint(url))
+                .filter_map(|(ip, port)| {
+                    let ip: std::net::IpAddr = ip.parse().ok()?;
+                    Some(std::net::SocketAddr::new(ip, port.parse().ok()?))
+                })
+                .collect();
+            relay.set_addresses(pid, addresses);
+        }
         self.stations.insert(pid, urls);
     }
 
     /// For NAT traversal: `pid` wants these stations to probe it. Returns the
     /// URL they should probe and who they are.
-    pub fn probe(&self, pid: u32, targets: &[String]) -> Option<(String, Vec<u32>)> {
+    pub fn probe(&mut self, pid: u32, targets: &[String]) -> Option<(String, Vec<u32>)> {
+        if let Some(relay) = &self.relay {
+            // The targets are our ports. A probe goes to one player at a time,
+            // so that its URL can be the one meant for them.
+            let ip = relay.ip().to_string();
+            let target = targets.iter().find_map(|url| {
+                let (address, port) = endpoint(url)?;
+                (address == ip).then(|| relay.target(pid, port.parse().ok()?))?
+            });
+            if let Some(target) = target {
+                let own = self.stations_for(target, pid)?.into_iter().next()?;
+                return Some((own, vec![target]));
+            }
+        }
         let own = tag_url(self.stations.get(&pid)?.first()?, pid);
         let wanted: Vec<_> = targets.iter().filter_map(|url| endpoint(url)).collect();
         let found = self
@@ -177,6 +273,24 @@ impl Matchmaking {
             .map(|(&other, _)| other)
             .collect();
         Some((own, found))
+    }
+
+    /// What `viewer` is told about where `target` is.
+    pub fn stations_for(&mut self, viewer: u32, target: u32) -> Option<Vec<String>> {
+        let direct = self.stations_of(target)?;
+        let Some(relay) = self.relay.as_mut().filter(|_| viewer != target) else {
+            return Some(direct);
+        };
+        match relay.port(viewer, target) {
+            Ok(port) => {
+                let url = format!("prudp:/address={};port={port};sid=15", relay.ip());
+                Some(vec![tag_url(&url, target)])
+            }
+            Err(error) => {
+                eprintln!("Race relay: {error}");
+                Some(direct)
+            }
+        }
     }
 
     pub fn set_name(&mut self, pid: u32, name: String) {
@@ -473,9 +587,8 @@ impl Matchmaking {
                 }
                 earlier.push(pid);
                 let urls: Vec<String> = earlier
-                    .iter()
-                    .flat_map(|p| self.stations.get(p).into_iter().flatten().map(|u| (u, *p)))
-                    .map(|(url, p)| tag_url(url, p))
+                    .into_iter()
+                    .flat_map(|other| self.stations_for(pid, other).unwrap_or_default())
                     .collect();
                 urls.iter()
                     .fold(Writer::default().u32(urls.len() as u32), |w, url| {

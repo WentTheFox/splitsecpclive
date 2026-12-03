@@ -4,14 +4,18 @@
 use std::collections::HashMap;
 use std::io;
 use std::net::{SocketAddr, UdpSocket};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use signal_hook::consts::{SIGINT, SIGTERM};
 
 use crate::accounts::{Account, Accounts, Database};
 use crate::crypto::{self, payload_cipher};
 use crate::matchmaking::Matchmaking;
 use crate::prudp::*;
+use crate::racerelay::RaceRelay;
 use crate::rmc::{Reader, Request, Writer};
 use crate::{hex, is_transient};
 
@@ -32,6 +36,7 @@ const ERROR_INVALID_USERNAME: u32 = 0x8003_0064;
 /// Larger than any message we expect, so a peer cannot fill our memory.
 const MAX_MESSAGE: usize = 64 * 1024;
 const MAX_CONNECTIONS: usize = 1024;
+const RACE_RELAY_PORT: u16 = 31200;
 /// Payload bytes of one DATA packet of ours.
 const MAX_FRAGMENT: usize = 900;
 const RESEND_AFTER: Duration = Duration::from_millis(1500);
@@ -222,6 +227,73 @@ impl Server {
 
     fn lobbies(&self) -> std::sync::MutexGuard<'_, Matchmaking> {
         self.config.matchmaking.lock().expect("matchmaking lock")
+    }
+
+    /// The connections, to carry over a restart.
+    pub fn save(&self) -> Vec<u8> {
+        let mut w = Writer::default()
+            .u32(self.calls)
+            .u32(self.connections.len() as u32);
+        for (&(peer, port), c) in &self.connections {
+            w = w
+                .string(&peer.to_string())
+                .u8(port)
+                .bytes(&c.client_signature)
+                .u8(c.session)
+                .u16(c.sequence)
+                // PIDs are never 0.
+                .u32(c.pid.unwrap_or(0))
+                .buffer(&c.template.encode())
+                .u16(c.ping_sequence)
+                .u32(c.unacked.len() as u32);
+            for (&sequence, unacked) in &c.unacked {
+                w = w.u16(sequence).buffer(&unacked.datagram);
+            }
+        }
+        w.0
+    }
+
+    /// Reads what `save` wrote. `None` if it is damaged.
+    pub fn restore(&mut self, data: &[u8]) -> Option<()> {
+        let mut r = Reader(data);
+        self.calls = r.u32()?;
+        for _ in 0..r.u32()? {
+            let peer = r.string()?.parse().ok()?;
+            let port = r.u8()?;
+            let client_signature = r.bytes(4)?.try_into().ok()?;
+            let session = r.u8()?;
+            let sequence = r.u16()?;
+            let pid = Some(r.u32()?).filter(|&pid| pid != 0);
+            let template = Packet::parse(r.buffer()?).ok()?;
+            let ping_sequence = r.u16()?;
+            let now = Instant::now();
+            let mut unacked = HashMap::new();
+            for _ in 0..r.u32()? {
+                let number = r.u16()?;
+                let datagram = r.buffer()?.to_vec();
+                let entry = Unacked {
+                    datagram,
+                    sent: now,
+                    tries: 1,
+                };
+                unacked.insert(number, entry);
+            }
+            let connection = Connection {
+                client_signature,
+                session,
+                sequence,
+                pid,
+                fragments: Vec::new(),
+                replies: HashMap::new(),
+                template,
+                unacked,
+                last_seen: now,
+                last_ping: None,
+                ping_sequence,
+            };
+            self.connections.insert((peer, port), connection);
+        }
+        Some(())
     }
 
     fn drop_connection(&mut self, key: (SocketAddr, u8)) {
@@ -547,7 +619,7 @@ impl Server {
             (Service::Secure, PROTOCOL_SECURE, method @ (2 | 3)) => {
                 let _connection_id = parameters.u32()?;
                 let target = parameters.u32()?;
-                let urls = self.lobbies().stations_of(target);
+                let urls = self.lobbies().stations_for(pid?, target);
                 let found = u8::from(urls.is_some());
                 let urls = urls.unwrap_or_default();
                 let data = urls.iter().fold(
@@ -642,7 +714,8 @@ impl Server {
     }
 }
 
-fn serve(socket: UdpSocket, mut server: Server) -> io::Result<()> {
+/// Serves until asked to stop, then hands the server back.
+fn serve(socket: UdpSocket, mut server: Server, stop: &AtomicBool) -> io::Result<Server> {
     let service = server.service;
     println!("LSTN {} {service:?}", socket.local_addr()?);
     let started = SystemTime::now()
@@ -654,6 +727,9 @@ fn serve(socket: UdpSocket, mut server: Server) -> io::Result<()> {
     socket.set_read_timeout(Some(Duration::from_millis(500)))?;
     let mut ticked = Instant::now();
     loop {
+        if stop.load(Ordering::Relaxed) {
+            return Ok(server);
+        }
         if ticked.elapsed() >= Duration::from_millis(500) {
             ticked = Instant::now();
             for (peer, datagram) in server.tick(ticked) {
@@ -722,18 +798,102 @@ pub fn run(listen: &str, database: &str, public_address: &str) -> io::Result<()>
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no port above 65535"))?,
     );
     let secure = UdpSocket::bind(address)?;
+    let mut matchmaking = Matchmaking::default();
+    if let Ok(ip) = std::env::var("SPLITSECPC_RACE_RELAY") {
+        let ip = ip.parse().map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "SPLITSECPC_RACE_RELAY must be an IPv4 address",
+            )
+        })?;
+        println!("Race relay (experimental) on {ip}, from port {RACE_RELAY_PORT}");
+        matchmaking.relay = Some(RaceRelay::new(ip, RACE_RELAY_PORT));
+    }
+    let saved = accounts.take_state().map_err(io::Error::other)?;
+    // The ticket key stays the same, so that tickets survive a restart too.
+    let saved = saved.as_deref().and_then(SavedState::read);
+    let ticket_key = saved.as_ref().map_or_else(crypto::random, |s| s.ticket_key);
+    let relay_enabled = matchmaking.relay.is_some();
     let config = Arc::new(Config {
         accounts: Box::new(accounts),
         secure_address: public_address.to_string(),
         secure_port: address.port(),
-        ticket_key: crypto::random(),
-        matchmaking: Mutex::default(),
+        ticket_key,
+        matchmaking: Mutex::new(matchmaking),
         notifications: std::env::var("SPLITSECPC_NOTIFICATIONS").is_ok_and(|v| v == "1"),
     });
-    let secure_server = Server::new(Service::Secure, Arc::clone(&config));
-    let handle = thread::spawn(move || serve(secure, secure_server));
-    serve(authentication, Server::new(Service::Authentication, config))?;
-    handle.join().expect("secure server panicked")
+    let mut secure_server = Server::new(Service::Secure, Arc::clone(&config));
+    if let Some(state) = saved {
+        let lobbies = secure_server.lobbies().restore(&state.matchmaking);
+        let restored = lobbies.and_then(|()| secure_server.restore(&state.connections));
+        match restored {
+            Some(()) => println!(
+                "Restored {} connections (race relay: {relay_enabled})",
+                secure_server.connections.len()
+            ),
+            None => {
+                return Err(io::Error::other(
+                    "the saved state is damaged; it is now discarded",
+                ))
+            }
+        }
+    }
+
+    let stop = Arc::new(AtomicBool::new(false));
+    for signal in [SIGINT, SIGTERM] {
+        signal_hook::flag::register(signal, Arc::clone(&stop))?;
+    }
+    let stopping = Arc::clone(&stop);
+    let handle = thread::spawn(move || serve(secure, secure_server, &stopping));
+    let authentication_server = Server::new(Service::Authentication, Arc::clone(&config));
+    serve(authentication, authentication_server, &stop)?;
+    let secure_server = handle.join().expect("secure server panicked")?;
+
+    let state = SavedState {
+        ticket_key,
+        matchmaking: secure_server.lobbies().save(),
+        connections: secure_server.save(),
+    };
+    Database::connect(database)
+        .and_then(|d| d.save_state(&state.write()))
+        .map_err(io::Error::other)?;
+    println!(
+        "Stopped; saved {} connections",
+        secure_server.connections.len()
+    );
+    Ok(())
+}
+
+const STATE_VERSION: u8 = 1;
+
+/// What is kept in the database between two runs.
+struct SavedState {
+    ticket_key: [u8; 16],
+    matchmaking: Vec<u8>,
+    connections: Vec<u8>,
+}
+
+impl SavedState {
+    fn write(&self) -> Vec<u8> {
+        Writer::default()
+            .u8(STATE_VERSION)
+            .bytes(&self.ticket_key)
+            .buffer(&self.matchmaking)
+            .buffer(&self.connections)
+            .0
+    }
+
+    fn read(data: &[u8]) -> Option<Self> {
+        let mut r = Reader(data);
+        if r.u8()? != STATE_VERSION {
+            return None;
+        }
+        Some(SavedState {
+            ticket_key: r.bytes(16)?.try_into().ok()?,
+            matchmaking: r.buffer()?.to_vec(),
+            connections: r.buffer()?.to_vec(),
+        })
+    }
 }
 
 #[cfg(test)]
@@ -874,6 +1034,40 @@ mod tests {
 
         server.tick(Instant::now() + IDLE_DROP);
         assert!(server.connections.is_empty());
+    }
+
+    #[test]
+    fn a_restart_keeps_connections_and_lobbies() {
+        let register = unhex("0f0041545647616d6553657373696f6e00590000005500000000000000000000000000000002000800010000000000000000000000000000000b0057656e74546865466f780001000000000000000000000000000000000000000000000001000000000000000000000000000000");
+        let old_config = config();
+        let mut old = Server::new(Service::Secure, Arc::clone(&old_config));
+        old.handle(peer(), &packet(TYPE_CONNECT, 1, vec![9; 4]), [0; 4]);
+        // A bare CONNECT is refused by the secure server, so add one by hand.
+        let mut auth = Server::new(Service::Authentication, Arc::clone(&old_config));
+        auth.handle(peer(), &packet(TYPE_CONNECT, 1, vec![9; 4]), [0; 4]);
+        old.connections = std::mem::take(&mut auth.connections);
+        let connection = old.connections.values_mut().next().unwrap();
+        connection.pid = Some(1000);
+        let first = connection.send(b"before");
+        old.lobbies().call(1000, 1, &register).unwrap().unwrap();
+        old.lobbies().set_name(1000, "WentTheFox".into());
+
+        let mut new = Server::new(Service::Secure, config());
+        let matchmaking = old.lobbies().save();
+        new.lobbies().restore(&matchmaking).unwrap();
+        new.restore(&old.save()).unwrap();
+        assert_eq!(new.lobbies().save().len(), matchmaking.len());
+
+        // The old session's pings are answered and numbering continues.
+        let pong = new.handle(peer(), &packet(TYPE_PING, 5, Vec::new()), [0; 4]);
+        assert_eq!(Packet::parse(&pong[0]).unwrap().signature, [9; 4]);
+        let connection = new.connections.values_mut().next().unwrap();
+        assert_eq!(connection.unacked.len(), 1);
+        let next = Packet::parse(&connection.send(b"after")[0]).unwrap();
+        assert_eq!(
+            next.sequence,
+            Packet::parse(&first[0]).unwrap().sequence + 1
+        );
     }
 
     #[test]

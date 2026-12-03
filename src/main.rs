@@ -2,6 +2,7 @@ mod accounts;
 mod crypto;
 mod matchmaking;
 mod prudp;
+mod racerelay;
 mod relay;
 mod rmc;
 mod server;

@@ -3,7 +3,7 @@
 A self-hostable multiplayer server and relay for [Split/Second](https://store.steampowered.com/app/297860/SplitSecond/), whose original servers were shut down relatively soon after launch.
 
 > [!IMPORTANT]
-> **You can sign in, open a public lobby and join it from a second game, invite another player into a private one and run a two-player race to its results over a LAN.** Playing across different networks is untested. Every other signed-in player counts as your friend for now. Join notifications are experimental, friendships and invitations are lost on restart, and there are no leaderboards or relay for race traffic.
+> **You can sign in, open a public lobby and join it from a second game, invite another player into a private one and run a two-player race to its results over a LAN.** Playing across different networks is untested. Every other signed-in player counts as your friend for now. Join notifications are experimental, there are no leaderboards, and relaying race traffic is experimental.
 
 ## How it works
 
@@ -17,7 +17,7 @@ Split/Second ──UDP──> relay (127.0.0.1:31120) ──UDP──> server (a
 
 ## Building
 
-You need Rust 1.88 or newer, and a PostgreSQL server to run the server.
+You need Rust 1.88 or newer for the game server (1.99 for the web app in `web/`), and a PostgreSQL server.
 
 ```sh
 cargo build --release
@@ -34,7 +34,16 @@ createuser splitsecpclive
 createdb -O splitsecpclive splitsecpclive
 ```
 
-Set `SPLITSECPC_DATABASE` to a PostgreSQL connection string if yours differs from the default (`host=/run/postgresql user=splitsecpclive dbname=splitsecpclive`). The table is created on first use.
+Set `SPLITSECPC_DATABASE` to a PostgreSQL connection string if yours differs from the default (`host=/run/postgresql user=splitsecpclive dbname=splitsecpclive`). The tables are managed by the migrations of the web app in `web/`, built with [Laravel for Rust](https://github.com/laravel/rust). Run them before starting the server, and again after updating:
+
+```sh
+cd web
+cp .env.example .env   # set DATABASE_URL if your database differs
+cargo run -- key:generate
+cargo run -- migrate
+```
+
+The web app is otherwise still the framework's starting point: registration, 2FA and passkeys are planned.
 
 ```sh
 splitsecpclive account YourName
@@ -46,6 +55,10 @@ This creates the account, or resets its password, and prints a new game password
 > The game's protocol is weak. The database holds a key derived from each password, which is enough to log in as that user, so never reuse a password from elsewhere and keep the database private.
 
 ## Running
+
+Stop the server with Ctrl+C or `SIGTERM` and it saves its sessions and lobbies to the database; started again within five minutes, it carries on with them. A server that is killed or crashes loses them, and signed-in games hang until closed.
+
+**Experimental race relay:** players normally send race traffic directly to each other. Set `SPLITSECPC_RACE_RELAY` to the server's IPv4 address, as players reach it, to carry that traffic through the server instead, on UDP ports from `31200` up. Tested on a LAN only. Do not enable it on a public server yet: it can be made to send to addresses players claim, and never frees ports.
 
 Set `SPLITSECPC_NOTIFICATIONS=1` to tell players when others join or leave their lobby. It is off by default because the message layout is unverified.
 
@@ -144,9 +157,8 @@ RECV <<< 3f31310c04eb55f6010004eb55f6f5
 
  * Verify public races (reportedly 3 players)
  * Verify notifications; a real, stored friends list
- * Relaying race traffic between players
+ * Make the race relay safe for public servers, and test it across routers
  * A web service to register and manage game passwords
- * Find out how race traffic travels (possibly peer-to-peer)
 
 ## Thanks
 
