@@ -50,6 +50,16 @@ Open questions:
 
  * Across routers, the race tunnel is untested; the direct connection may need NAT traversal.
 
+## Plan
+
+Agreed order:
+
+1. Test a race through the race tunnel over the deployed server.
+2. One `splitsecpclive-web` image for the web app and its migrations, replacing `-migrate`. Web-only changes must not rebuild the game server image; a migration must never lag behind the server. The deployment needs telling.
+3. A health check in `web/` for an HTTP uptime monitor: it reports the game server's status, and answers non-2xx when the game server does not answer.
+4. Both tunnels in their own process and image, so that server deploys do not interrupt races: running races carry on while the lobby server is down, tunnel state survives its restarts, `SIGTERM` waits for race traffic to stop (with a maximum), real client IPs are still needed. Tell the deployment before the first split deploy.
+5. OpenTelemetry traces (OTLP/HTTP, off unless an endpoint is set): one per game request with its database queries; no names, messages, addresses or keys.
+
 ## Layout
 
  * `src/main.rs`: command line (`server`, `relay`, `account`)
