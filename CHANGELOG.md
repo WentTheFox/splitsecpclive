@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.2.0](https://github.com/WentTheFox/splitsecpclive/compare/v0.1.0...v0.2.0) (2026-12-03)
+
+
+### Features
+
+* install instructions, character rules, single-account sign-out ([4391b12](https://github.com/WentTheFox/splitsecpclive/commit/4391b124b2d5bb09948bf98d9a319fc1dbfcfdf4))
+* new logo, app icons and more readable cards and links ([b3ea27b](https://github.com/WentTheFox/splitsecpclive/commit/b3ea27b60f99556936bcf5cf4a1ffd7464636f5c))
+* **web:** Steam profile, Back on Air name reservation, still slideshow ([9617db0](https://github.com/WentTheFox/splitsecpclive/commit/9617db0894cc5e77c44b59211ddeb4b060c72ff4))
+
 ## 0.1.0 (2026-12-03)
 
 
