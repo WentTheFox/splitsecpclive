@@ -1,0 +1,9 @@
+[package]
+name = "splitsecpclive"
+version = "0.1.0"
+edition = "2021"
+description = "Self-hostable multiplayer server and relay for Split/Second"
+license = "MIT"
+publish = false
+
+[dependencies]

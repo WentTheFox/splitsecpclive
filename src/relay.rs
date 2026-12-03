@@ -1,0 +1,136 @@
+//! Forwards UDP datagrams between local game instances and a remote server.
+
+use std::collections::HashMap;
+use std::io;
+use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
+use std::sync::Arc;
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use crate::is_transient;
+
+/// A client that hears nothing from either side for this long is forgotten.
+const IDLE_TIMEOUT: Duration = Duration::from_secs(120);
+
+struct Session {
+    upstream: Arc<UdpSocket>,
+    last_sent: Arc<std::sync::Mutex<Instant>>,
+    replies: JoinHandle<()>,
+}
+
+pub fn run(listen: &str, remote: &str) -> io::Result<()> {
+    let remote = remote
+        .to_socket_addrs()?
+        .next()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "remote did not resolve"))?;
+    let local = UdpSocket::bind(listen)?;
+    println!("Relaying {} -> {remote}", local.local_addr()?);
+    forward(local, remote)
+}
+
+fn forward(local: UdpSocket, remote: SocketAddr) -> io::Result<()> {
+    let local = Arc::new(local);
+    let mut sessions: HashMap<SocketAddr, Session> = HashMap::new();
+    let mut buffer = [0; 65535];
+    loop {
+        let (length, client) = match local.recv_from(&mut buffer) {
+            Ok(received) => received,
+            Err(error) if is_transient(&error) => continue,
+            Err(error) => return Err(error),
+        };
+        sessions.retain(|_, session| !session.replies.is_finished());
+        let session = match sessions.entry(client) {
+            std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                println!("New client {client}");
+                entry.insert(open(Arc::clone(&local), client, remote)?)
+            }
+        };
+        *session.last_sent.lock().unwrap() = Instant::now();
+        if let Err(error) = session.upstream.send(&buffer[..length]) {
+            eprintln!("Send to {remote} failed: {error}");
+        }
+    }
+}
+
+fn open(local: Arc<UdpSocket>, client: SocketAddr, remote: SocketAddr) -> io::Result<Session> {
+    let bind = if remote.is_ipv4() {
+        "0.0.0.0:0"
+    } else {
+        "[::]:0"
+    };
+    let upstream = UdpSocket::bind(bind)?;
+    upstream.connect(remote)?;
+    upstream.set_read_timeout(Some(IDLE_TIMEOUT))?;
+    let upstream = Arc::new(upstream);
+    let last_sent = Arc::new(std::sync::Mutex::new(Instant::now()));
+
+    let (receiver, sent) = (Arc::clone(&upstream), Arc::clone(&last_sent));
+    let replies = thread::spawn(move || {
+        let mut buffer = [0; 65535];
+        loop {
+            match receiver.recv(&mut buffer) {
+                Ok(length) => {
+                    if let Err(error) = local.send_to(&buffer[..length], client) {
+                        eprintln!("Send to {client} failed: {error}");
+                    }
+                }
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                    ) =>
+                {
+                    if sent.lock().unwrap().elapsed() >= IDLE_TIMEOUT {
+                        break;
+                    }
+                }
+                // The remote being down is reported here; the game will retry.
+                Err(error) if is_transient(&error) => eprintln!("{remote}: {error}"),
+                Err(error) => {
+                    eprintln!("Receiving for {client} failed: {error}");
+                    break;
+                }
+            }
+        }
+        println!("Client {client} closed");
+    });
+
+    Ok(Session {
+        upstream,
+        last_sent,
+        replies,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn forwards_both_ways_keeping_clients_apart() {
+        let timeout = Some(Duration::from_secs(5));
+        let server = UdpSocket::bind("127.0.0.1:0").unwrap();
+        server.set_read_timeout(timeout).unwrap();
+        let local = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let relay = local.local_addr().unwrap();
+        let remote = server.local_addr().unwrap();
+        thread::spawn(move || forward(local, remote));
+
+        let clients = [b"one", b"two"].map(|name| {
+            let client = UdpSocket::bind("127.0.0.1:0").unwrap();
+            client.set_read_timeout(timeout).unwrap();
+            client.send_to(name, relay).unwrap();
+            (client, name)
+        });
+        let mut buffer = [0; 16];
+        for _ in &clients {
+            let (length, peer) = server.recv_from(&mut buffer).unwrap();
+            server.send_to(&buffer[..length], peer).unwrap();
+        }
+        for (client, name) in &clients {
+            let (length, from) = client.recv_from(&mut buffer).unwrap();
+            assert_eq!((&buffer[..length], from), (&name[..], relay));
+        }
+    }
+}

@@ -8,26 +8,43 @@ The game is using a protocol called PRUDP to try and connect to a server that us
 
 ## Packet layout
 
+The game speaks PRUDP v0. All 15-byte packets captured so far follow this layout:
+
 | Bytes | Description |
-| ------ | ----------- |
-| 1-2    | Direction (`313f` = server to client, `3f31` = client to server)
-| 3    | Type |
-| 4-14   | Uncharted territory (literally have no idea what's happening here) |
-| 15     | Checksum (likely using a custom algorithm) |
+| ----- | ----------- |
+| 1     | Source virtual port
+| 2     | Destination virtual port
+| 3     | Type (low 3 bits) and flags (high 5 bits)
+| 4     | Session ID
+| 5-8   | Packet signature
+| 9-10  | Sequence ID (little-endian)
+| 11-14 | Connection signature (SYN and CONNECT)
+| 15    | Checksum
+
+The checksum is the sum of all little-endian 32-bit words, whose four bytes are then added to any leftover bytes and `0xd2`, keeping the low 8 bits.
 
 ## Identified message types
 
- * `0x20`: "Ping" request checking for the existence of a server
- * `0x08`: "After Init" request that contains some (seemingly random) data in the last 4 bytes before the checksum
- * `0x31`: Mystery request, contains two copies of the random data seen in the "After Init" message as well as another checksum (or a random flag?) right after the message type, padded in the middle with `0100`
- 
+ * `0x20`: SYN, wants an acknowledgement
+ * `0x08`: SYN acknowledgement (the game sent this when its own SYN was echoed back to it)
+ * `0x31`: CONNECT, reliable, wants an acknowledgement
+
 ## Running
 
- 1. Add the line `127.0.0.1 splitsecpclive.quazal.net` to your hosts file (located at `C:\Windows\System32\drivers\etc\hosts`)<br>This is necessary to redirect requests addressed to the previously existing server to your machine
- 1. Install dependencies with `npm install` then start the server using `npm start`
- 1. Launch Split/Second and try to go online.
- 
+The game connects to `splitsecpclive.quazal.net`, which currently resolves to `127.0.0.1` in public DNS, so no change to the game is needed. If your router or resolver blocks that answer (DNS rebind protection), add `127.0.0.1 splitsecpclive.quazal.net` to your hosts file (`C:\Windows\System32\drivers\etc\hosts`).
+
+Build with `cargo build --release`, then use one of:
+
+ * **Server on the same machine as the game:** `splitsecpclive server`
+ * **Server elsewhere:** run `splitsecpclive server` there (UDP port `31120` must be reachable), and `splitsecpclive relay your.server.example:31120` on the machine running the game
+
+Then launch Split/Second and try to go online. Run the tests with `cargo test`.
+
+The server only handles the SYN and CONNECT handshake so far, and its replies have not yet been verified against the game. Anything else is logged.
+
 ## Example outputs
+
+Captured with the original echo experiment.
 
 ```
 LSTN 0.0.0.0:31120 (IPv4)
@@ -62,15 +79,12 @@ RECV <<< 3f31310c04eb55f6010004eb55f6f5 (15 bytes)
 CLSD
 ```
 
-As of right now this is the extent to which the server is capable of communicating with the game. The first two messages are essentially just sending back what the client sends with the first two bytes swapped, but this tactic only got me so far.
-
-The third message seems to expect more in return than just a copy of the data it contained, so this is where my investigation ends for the time being.
-
 ## TODO
 
- * Figure out what kind of checksum algorithm is being used
- * Find out what on earth is message `0x31` and what it expects in response
- * Everything else after that
+ * Verify the handshake against the game
+ * Capture and decode what follows CONNECT
+ * Login, matchmaking and sessions
+ * Find out how race traffic travels (possibly peer-to-peer)
 
 ## Thanks
 
