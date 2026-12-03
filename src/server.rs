@@ -1,7 +1,7 @@
 //! The authentication server and the secure server. Formats other than what the
 //! README lists as verified follow other Quazal games and are assumptions.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::net::{IpAddr, SocketAddr, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -21,6 +21,7 @@ use crate::prudp::ParseError;
 use crate::prudp::*;
 use crate::racetunnel::RaceTunnel;
 use crate::rmc::{Reader, Request, Writer};
+use crate::stats;
 use crate::tunnel::Tunnel;
 use crate::{hex, is_transient};
 
@@ -405,7 +406,20 @@ impl Server {
         let label = self.service.label();
         metrics::set("splitsecpc_connections", label, self.connections.len());
         if self.service == Service::Secure {
-            self.lobbies().report_gauges();
+            let signed_in: HashSet<u32> = self
+                .connections
+                .values()
+                .filter_map(|c| c.pid.filter(|&pid| pid != GUEST_PID))
+                .collect();
+            let lobbies = self.lobbies();
+            lobbies.report_gauges();
+            let (open, lobby_players, last_lobby) = lobbies.totals();
+            let now = stats::Now {
+                players: signed_in.len(),
+                lobbies: open,
+                lobby_players,
+            };
+            stats::now(now, last_lobby);
         }
     }
 
@@ -889,6 +903,9 @@ impl Server {
                 };
                 log_info!("Login: {name:?} is PID {}", account.pid);
                 metrics::count("splitsecpc_logins_total", "result=\"ok\"");
+                if account.pid != GUEST_PID {
+                    stats::sign_in(account.pid);
+                }
                 self.lobbies().set_name(account.pid, name);
                 let ticket = self.ticket(account);
                 let url = format!(
@@ -1403,6 +1420,9 @@ pub fn run(listen: &str, database: &str, public_address: &str) -> io::Result<()>
             }
         });
     }
+    // Lobbies restored from before the restart are not new ones.
+    let last_lobby = config.matchmaking.lock().expect("lobby lock").totals().2;
+    stats::start(database, last_lobby);
     let stopping = Arc::clone(&stop);
     let handle = thread::spawn(move || serve(secure, secure_server, &stopping));
     let authentication_server = Server::new(Service::Authentication, Arc::clone(&config));

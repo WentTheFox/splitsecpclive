@@ -12,6 +12,7 @@ mod racetunnel;
 mod relay;
 mod rmc;
 mod server;
+mod stats;
 mod tunnel;
 
 use std::io;

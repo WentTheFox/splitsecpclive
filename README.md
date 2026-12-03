@@ -7,6 +7,8 @@
 
 This is an unofficial community project, not affiliated with or endorsed by Disney or Black Rock Studio.
 
+The website's public `/statistics` page shows players and lobbies at the moment and daily totals for 30 days, without names. The game server records them (`src/stats.rs`).
+
 ## How it works
 
 The game looks for its server at `splitsecpclive.quazal.net`, UDP port `31120`. That name currently resolves to `127.0.0.1` in public DNS, so the game talks to your own machine without being modified. You can answer it there with the server, or run the relay to forward the traffic to a server elsewhere:

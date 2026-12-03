@@ -555,6 +555,12 @@ impl Matchmaking {
         }
     }
 
+    /// Open lobbies, players in them, and the ID of the newest lobby.
+    pub fn totals(&self) -> (usize, usize, u32) {
+        let players = self.gatherings.values().map(|g| g.participants.len()).sum();
+        (self.gatherings.len(), players, self.last_id)
+    }
+
     pub fn report_gauges(&self) {
         let players = self.gatherings.values().map(|g| g.participants.len()).sum();
         metrics::set("splitsecpc_lobbies", "", self.gatherings.len());

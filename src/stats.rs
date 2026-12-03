@@ -1,0 +1,166 @@
+//! What the website's statistics page shows. The server only sends events to a
+//! thread of its own, so that the database never holds up a packet.
+
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Mutex, OnceLock};
+use std::thread;
+
+use postgres::{Client, NoTls};
+
+/// What is going on at the moment.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Now {
+    pub players: usize,
+    pub lobbies: usize,
+    pub lobby_players: usize,
+}
+
+#[derive(Debug)]
+enum Event {
+    SignIn(u32),
+    /// The current numbers, and how many lobbies were opened since the last.
+    Now(Now, u32),
+}
+
+struct Recorder {
+    events: Sender<Event>,
+    /// The numbers last sent, and the ID of the newest lobby then.
+    last: Mutex<(Option<Now>, u32)>,
+}
+
+static RECORDER: OnceLock<Recorder> = OnceLock::new();
+
+/// Starts recording. `last_lobby` is the newest lobby ID already counted.
+pub fn start(url: &str, last_lobby: u32) {
+    let (events, received) = mpsc::channel();
+    let last = Mutex::new((None, last_lobby));
+    if RECORDER.set(Recorder { events, last }).is_ok() {
+        let url = url.to_string();
+        thread::spawn(move || write(&url, received));
+    }
+}
+
+pub fn sign_in(pid: u32) {
+    if let Some(recorder) = RECORDER.get() {
+        let _ = recorder.events.send(Event::SignIn(pid));
+    }
+}
+
+/// Records the numbers if they differ from the last ones.
+pub fn now(now: Now, last_lobby: u32) {
+    let Some(recorder) = RECORDER.get() else {
+        return;
+    };
+    let mut last = recorder.last.lock().expect("statistics lock");
+    if *last != (Some(now), last_lobby) {
+        let opened = last_lobby.saturating_sub(last.1);
+        *last = (Some(now), last_lobby);
+        let _ = recorder.events.send(Event::Now(now, opened));
+    }
+}
+
+fn write(url: &str, events: Receiver<Event>) {
+    let mut client: Option<Client> = None;
+    for event in events {
+        if client.as_ref().is_none_or(Client::is_closed) {
+            client = Client::connect(url, NoTls).ok();
+        }
+        // An event that cannot be stored is dropped.
+        let result = match client.as_mut() {
+            Some(client) => store(client, &event).map_err(|e| e.to_string()),
+            None => Err("the database is unreachable".to_string()),
+        };
+        if let Err(error) = result {
+            log_warn!("Statistics: not recorded: {error}");
+        }
+    }
+}
+
+fn number(value: usize) -> i32 {
+    i32::try_from(value).unwrap_or(i32::MAX)
+}
+
+fn store(client: &mut Client, event: &Event) -> Result<(), postgres::Error> {
+    match *event {
+        Event::SignIn(pid) => {
+            let pid = i32::try_from(pid).unwrap_or(i32::MAX);
+            client.execute(
+                "INSERT INTO daily_players (day, pid) VALUES (CURRENT_DATE, $1)
+                 ON CONFLICT DO NOTHING",
+                &[&pid],
+            )?;
+            client.execute(
+                "INSERT INTO daily_stats (day, sign_ins) VALUES (CURRENT_DATE, 1)
+                 ON CONFLICT (day) DO UPDATE SET sign_ins = daily_stats.sign_ins + 1",
+                &[],
+            )?;
+            client.execute(
+                "DELETE FROM daily_players WHERE day <= CURRENT_DATE - 30",
+                &[],
+            )?;
+        }
+        Event::Now(now, opened) => {
+            let (players, lobbies) = (number(now.players), number(now.lobbies));
+            let lobby_players = number(now.lobby_players);
+            client.execute(
+                "INSERT INTO server_now (id, players, lobbies, lobby_players)
+                 VALUES (1, $1, $2, $3)
+                 ON CONFLICT (id) DO UPDATE SET players = excluded.players,
+                     lobbies = excluded.lobbies, lobby_players = excluded.lobby_players",
+                &[&players, &lobbies, &lobby_players],
+            )?;
+            let opened = i32::try_from(opened).unwrap_or(i32::MAX);
+            if players > 0 || opened > 0 {
+                client.execute(
+                    "INSERT INTO daily_stats (day, peak_players, lobbies)
+                     VALUES (CURRENT_DATE, $1, $2)
+                     ON CONFLICT (day) DO UPDATE SET
+                         peak_players = greatest(daily_stats.peak_players, excluded.peak_players),
+                         lobbies = daily_stats.lobbies + excluded.lobbies",
+                    &[&players, &opened],
+                )?;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Needs a migrated database. Everything is rolled back.
+    #[test]
+    #[ignore]
+    fn events_are_added_up_per_day() {
+        let url = std::env::var("SPLITSECPC_DATABASE")
+            .unwrap_or_else(|_| crate::accounts::DEFAULT_DATABASE.to_string());
+        let mut client = Client::connect(&url, NoTls).unwrap();
+        client
+            .batch_execute("BEGIN; DELETE FROM daily_stats; DELETE FROM daily_players")
+            .unwrap();
+        let now = |players| Now {
+            players,
+            lobbies: 1,
+            lobby_players: players,
+        };
+        for event in [
+            Event::SignIn(7),
+            Event::SignIn(7),
+            Event::Now(now(3), 2),
+            Event::Now(now(1), 1),
+        ] {
+            store(&mut client, &event).unwrap();
+        }
+        let row = client
+            .query_one(
+                "SELECT peak_players, lobbies, sign_ins,
+                        (SELECT count(*) FROM daily_players) FROM daily_stats",
+                &[],
+            )
+            .unwrap();
+        let day: (i32, i32, i32, i64) = (row.get(0), row.get(1), row.get(2), row.get(3));
+        assert_eq!(day, (3, 3, 2, 1));
+        client.batch_execute("ROLLBACK").unwrap();
+    }
+}

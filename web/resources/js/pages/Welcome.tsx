@@ -1,5 +1,5 @@
 import { Link, usePage } from '@inertiajs/react';
-import { LogIn, UserPlus } from 'lucide-react';
+import { ChartColumn, LogIn, UserPlus } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 
 import laravel from '../../images/laravel.svg';
@@ -30,6 +30,10 @@ export default function Welcome({ laravelVersion }: Props) {
                             Sign in
                         </Link>
                     </nav>
+                    <Link href="/statistics" className="d-inline-flex align-items-center gap-2 mt-3">
+                        <ChartColumn size={16} aria-hidden />
+                        Statistics
+                    </Link>
                 </div>
             </header>
 
