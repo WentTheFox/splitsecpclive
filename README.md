@@ -15,6 +15,18 @@ Split/Second ──UDP──> server (127.0.0.1:31120)
 Split/Second ──UDP──> relay (127.0.0.1:31120) ──UDP──> server (anywhere)
 ```
 
+## Playing without downloading anything
+
+An unmodified game can go online on `splitsecpclive.went.tf` with one line in your hosts file, which points the name the game looks for at that server:
+
+```
+168.119.255.17 splitsecpclive.quazal.net
+```
+
+The hosts file is `C:\Windows\System32\drivers\etc\hosts` on Windows (edit it as administrator) and `/etc/hosts` on Linux (for Proton too). A hosts file takes only an IP address, so if this stops working, check the server's current one with `nslookup splitsecpclive.went.tf` and update the line. Remove the line to go back, and before using the desktop app or a server of your own. Restart the game after changing it.
+
+This has not been tried with the game yet. It should work because the app only forwards the game's packets unchanged, and the server already gives games its own public address for their second connection. The app adds one thing the hosts entry does not: it reconnects when your network changes.
+
 ## Desktop app
 
 Download it from the [releases](https://github.com/WentTheFox/splitsecpclive/releases) (Windows `.exe`, or Linux `.tar.gz`); the builds are unsigned, so Windows may warn.
