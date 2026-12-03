@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.0](https://github.com/WentTheFox/splitsecpclive/compare/v0.3.0...v0.4.0) (2026-12-03)
+
+
+### Features
+
+* **racetunnel:** raise the race tunnel port pool to 1568 ([7a9a7ab](https://github.com/WentTheFox/splitsecpclive/commit/7a9a7abb308a812ab3a9437d19fef9c0401643a0))
+
 ## [0.3.0](https://github.com/WentTheFox/splitsecpclive/compare/v0.2.0...v0.3.0) (2026-12-03)
 
 
