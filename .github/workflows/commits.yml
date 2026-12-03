@@ -3,7 +3,7 @@ name: Check commit messages
 # Conventional commits decide the version numbers and changelog (see desktop.yml).
 on:
   push:
-    branches: [ master ]
+    branches: [ main ]
   pull_request:
 
 permissions:

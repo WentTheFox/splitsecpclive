@@ -1,11 +1,11 @@
 name: Desktop app
 
-# Builds the app for Windows and Linux. On master, release-please keeps a
+# Builds the app for Windows and Linux. On main, release-please keeps a
 # release pull request up to date; merging it tags a version, and the builds of
 # that run are attached to its release.
 on:
   push:
-    branches: [ master ]
+    branches: [ main ]
   pull_request:
 
 permissions:

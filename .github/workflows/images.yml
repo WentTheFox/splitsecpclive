@@ -5,7 +5,7 @@ name: Publish container images
 # reach these images: other changes to web/ do not. Both images are released together so a migration never lags its server.
 on:
   push:
-    branches: [ master ]
+    branches: [ main ]
     paths:
       - 'src/**'
       - 'Cargo.toml'
