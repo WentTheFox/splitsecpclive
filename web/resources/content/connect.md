@@ -37,4 +37,10 @@ Remove the line before using the desktop app. A hosts file takes only an IP addr
 
 ## Advanced: your own DNS
 
-If your router or a DNS server on your network (such as Pi-hole or AdGuard Home) lets you add records, point `splitsecpclive.quazal.net` at `168.119.255.17` there instead. Nothing changes on your PC, no administrator rights are needed on it, and every device on the network is covered.
+If your router or a DNS server on your network (such as Pi-hole or AdGuard Home) lets you add records, add this one there instead. Nothing changes on your PC, no administrator rights are needed on it, and every device on the network is covered.
+
+```
+splitsecpclive.quazal.net  CNAME  splitsecpclive.went.tf
+```
+
+A CNAME keeps working if the server's address changes. Not every DNS server takes one for a name it does not manage itself (Pi-hole and dnsmasq do not; AdGuard Home does, as a DNS rewrite). In that case, point `splitsecpclive.quazal.net` at `168.119.255.17` with an A record.
