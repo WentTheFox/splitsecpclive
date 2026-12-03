@@ -36,16 +36,16 @@ struct Table {
     addresses: HashMap<u32, Vec<SocketAddr>>,
 }
 
-pub struct RaceRelay {
+pub struct RaceTunnel {
     /// The address players are told, and the first port to use.
     ip: Ipv4Addr,
     next: u16,
     table: Arc<Mutex<Table>>,
 }
 
-impl RaceRelay {
+impl RaceTunnel {
     pub fn new(ip: Ipv4Addr, first_port: u16) -> Self {
-        RaceRelay {
+        RaceTunnel {
             ip,
             next: first_port,
             table: Arc::default(),
@@ -57,7 +57,7 @@ impl RaceRelay {
     }
 
     pub fn set_addresses(&mut self, pid: u32, addresses: Vec<SocketAddr>) {
-        let mut table = self.table.lock().expect("relay lock");
+        let mut table = self.table.lock().expect("tunnel lock");
         table.addresses.insert(pid, addresses);
         // They may have moved.
         for (key, port) in &mut table.ports {
@@ -69,7 +69,7 @@ impl RaceRelay {
 
     /// The ports in use, to reopen with the same numbers after a restart.
     pub fn save(&self) -> Vec<u8> {
-        let table = self.table.lock().expect("relay lock");
+        let table = self.table.lock().expect("tunnel lock");
         let mut w = Writer::default().u32(table.ports.len() as u32);
         for (&(viewer, target), port) in &table.ports {
             let seen = port.seen.map(|a| a.to_string()).unwrap_or_default();
@@ -90,10 +90,10 @@ impl RaceRelay {
             let opened = self.open(viewer, target);
             self.next = next.max(number.saturating_add(1));
             if let Err(error) = opened {
-                eprintln!("Race relay: reopening port {number} failed: {error}");
+                log_warn!("Race tunnel: reopening port {number} failed: {error}");
                 continue;
             }
-            let mut table = self.table.lock().expect("relay lock");
+            let mut table = self.table.lock().expect("tunnel lock");
             table.ports.get_mut(&(viewer, target))?.seen = seen;
         }
         Some(())
@@ -107,7 +107,7 @@ impl RaceRelay {
 
     /// Whom `viewer` means by one of our ports.
     pub fn target(&self, viewer: u32, number: u16) -> Option<u32> {
-        let table = self.table.lock().expect("relay lock");
+        let table = self.table.lock().expect("tunnel lock");
         table
             .ports
             .iter()
@@ -116,12 +116,12 @@ impl RaceRelay {
     }
 
     fn open(&mut self, viewer: u32, target: u32) -> io::Result<u16> {
-        let mut table = self.table.lock().expect("relay lock");
+        let mut table = self.table.lock().expect("tunnel lock");
         if let Some(port) = table.ports.get(&(viewer, target)) {
             return Ok(port.number);
         }
         if table.ports.len() >= MAX_PORTS {
-            return Err(io::Error::other("no relay port left"));
+            return Err(io::Error::other("no tunnel port left"));
         }
         let number = self.next;
         let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, number))?;
@@ -136,7 +136,7 @@ impl RaceRelay {
                 packets: 0,
             },
         );
-        println!("Race relay: port {number} carries PID {viewer} to PID {target}");
+        log_info!("Race tunnel: port {number} carries PID {viewer} to PID {target}");
         let shared = Arc::clone(&self.table);
         thread::spawn(move || forward(receiver, shared, viewer, target));
         Ok(number)
@@ -149,9 +149,9 @@ fn forward(socket: UdpSocket, table: Arc<Mutex<Table>>, viewer: u32, target: u32
         let (length, from) = match socket.recv_from(&mut buffer) {
             Ok(received) => received,
             Err(error) if is_transient(&error) => continue,
-            Err(error) => return eprintln!("Race relay: receiving failed: {error}"),
+            Err(error) => return log_error!("Race tunnel: receiving failed: {error}"),
         };
-        let mut table = table.lock().expect("relay lock");
+        let mut table = table.lock().expect("tunnel lock");
         let known = |ip: IpAddr| {
             table
                 .addresses
@@ -172,7 +172,7 @@ fn forward(socket: UdpSocket, table: Arc<Mutex<Table>>, viewer: u32, target: u32
             continue;
         };
         if let Err(error) = back.socket.send_to(&buffer[..length], destination) {
-            eprintln!("Race relay: sending to {destination} failed: {error}");
+            log_warn!("Race tunnel: sending to {destination} failed: {error}");
         }
         let Some(port) = table.ports.get_mut(&(viewer, target)) else {
             continue;
@@ -180,8 +180,8 @@ fn forward(socket: UdpSocket, table: Arc<Mutex<Table>>, viewer: u32, target: u32
         port.seen = Some(from);
         port.packets += 1;
         if port.packets.is_power_of_two() || port.packets % 1000 == 0 {
-            println!(
-                "Race relay: {} packets from PID {viewer} ({from}) to PID {target} ({destination})",
+            log_info!(
+                "Race tunnel: {} packets from PID {viewer} ({from}) to PID {target} ({destination})",
                 port.packets
             );
         }
@@ -202,13 +202,13 @@ mod tests {
             socket
         };
         let (a, b) = (client(), client());
-        let mut relay = RaceRelay::new(Ipv4Addr::LOCALHOST, 41200);
-        relay.set_addresses(1, vec![a.local_addr().unwrap()]);
-        relay.set_addresses(2, vec![b.local_addr().unwrap()]);
-        let to_b = relay.port(1, 2).unwrap();
-        let to_a = relay.port(2, 1).unwrap();
+        let mut tunnel = RaceTunnel::new(Ipv4Addr::LOCALHOST, 41200);
+        tunnel.set_addresses(1, vec![a.local_addr().unwrap()]);
+        tunnel.set_addresses(2, vec![b.local_addr().unwrap()]);
+        let to_b = tunnel.port(1, 2).unwrap();
+        let to_a = tunnel.port(2, 1).unwrap();
         assert_ne!(to_a, to_b);
-        assert_eq!(relay.target(1, to_b), Some(2));
+        assert_eq!(tunnel.target(1, to_b), Some(2));
 
         let mut buffer = [0; 16];
         a.send_to(b"hello", ("127.0.0.1", to_b)).unwrap();

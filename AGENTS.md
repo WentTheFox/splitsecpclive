@@ -1,6 +1,6 @@
 # splitsecpclive
 
-Self-hostable multiplayer server and UDP relay for the game Split/Second, reverse engineered from its traffic. `README.md` has usage, the packet layout and the captures.
+Self-hostable multiplayer server, tunnel and relay for the game Split/Second, reverse engineered from its traffic. `README.md` has usage, the packet layout and the captures.
 
 ## Status
 
@@ -16,7 +16,7 @@ That race finished with results listing both players (one as DNF when the countd
 
 Both games then returned to the lobby, and a second race started from it.
 
-Also verified: with direct game-to-game traffic blocked by firewall, `SPLITSECPC_RACE_RELAY` (`src/racerelay.rs`) carried a lobby and a race between the two machines on one LAN. So the games need no patch to be relayed, at least there. Not verified across routers.
+Also verified: with direct game-to-game traffic blocked by firewall, `SPLITSECPC_RACE_TUNNEL` (`src/racetunnel.rs`) carried a lobby and a race between the two machines on one LAN. So the games need no patch to be tunnelled, at least there. Not verified across routers.
 
 Verified with Back on Air on both machines at its default settings (its default server name pointed at ours in `/etc/hosts`, `SPLITSECPC_TUNNEL=1`, `SPLITSECPC_OPEN_REGISTRATION=1`): automatic sign-in (unknown name, guest, `CreateAccount`, login), a private lobby with invite and accept, and the tunnel carrying the first second of game-to-game traffic before the games switched to a direct path. No packets were dropped by the signature checks. Not verified: a whole race through the tunnel (`online_relay = always`).
 
@@ -30,7 +30,9 @@ Known: a crashed or force-closed game stays in a shared lobby until `IDLE_DROP_I
 
 Restart limit: a game that was polling (friends screen) while the server was down for a few seconds stayed on "please wait" afterwards, sending only pings. Stop and start in one step, with games off the online screens.
 
-Ideas: 2-player public races with a server-side mock player that quits at race start. It would have to speak the undecoded peer-to-peer protocol; logging relayed lobby traffic is the way in.
+Goal: tunnel all race traffic through the server, without peer to peer. For patched games, `SPLITSECPC_TUNNEL_ONLY=1` withholds PEERINFO so they stay on the tunnel (not verified live). Unpatched games only have `racetunnel.rs`, which needs hardening first.
+
+Ideas: 2-player public races with a server-side mock player that quits at race start. It would have to speak the undecoded peer-to-peer protocol; logging tunnelled lobby traffic is the way in.
 
 On `SIGTERM`/`SIGINT` the server saves sessions and lobbies to `server_state` and restores them if restarted within 5 minutes (verified: two games in a private lobby carried on across a restart; the joiner quit, the host acknowledged the leave notification, was invited again, rejoined and raced). Killing it any other way strands them: they hang on leaving a lobby. Bump `STATE_VERSION` when the saved format changes.
 
@@ -44,7 +46,7 @@ Constraints:
 
 Open questions:
 
- * Across routers, the race relay is untested; the direct connection may need NAT traversal.
+ * Across routers, the race tunnel is untested; the direct connection may need NAT traversal.
 
 ## Layout
 
@@ -57,12 +59,14 @@ Open questions:
  * `src/accounts.rs`: PostgreSQL accounts and game passwords
  * `src/relay.rs`: forwarder for both ports
  * `src/limits.rs`: rate limits
- * `src/tunnel.rs`: relay port of Back on Air's patch (`SPLITSECPC_TUNNEL=1`)
- * `src/racerelay.rs`: experimental server relay for race traffic
+ * `src/tunnel.rs`: tunnel for patched games (`SPLITSECPC_TUNNEL=1`)
+ * `src/racetunnel.rs`: experimental tunnel for unpatched games
  * `web/`: Laravel for Rust app, its own crate and binary, so deploying it never restarts the game server
 
 ## Conventions
 
+ * Log through `log_error!`, `log_warn!`, `log_info!` and `log_debug!` (`src/logging.rs`). `warn` is for anything we do not know exactly (unknown calls, messages, packets) and for refusals; `error` for failures; player activity is `info`, packet traffic `debug`.
+ * Terms: "tunnel" is race traffic routed through the server; "relay" is everything else (the `relay` command, `src/relay.rs`). Back on Air's own names (`online_relay`, `relay.py`) stay as they are.
  * All database schema changes are Laravel migrations in `web/database/migrations`; the game server never creates tables.
  * `cargo test` in `web/` needs a database role with CREATEDB; the local `splitsecpclive` role lacks it, so those tests have not passed here.
  * Rust, with few external crates (in the game server). The original JavaScript experiment was deliberately replaced; it's only in git history.

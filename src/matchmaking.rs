@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::IpAddr;
 
-use crate::racerelay::RaceRelay;
+use crate::racetunnel::RaceTunnel;
 use crate::rmc::{Reader, Writer};
 use crate::tunnel::{virtual_address, VirtualAddress};
 
@@ -153,7 +153,7 @@ pub struct Matchmaking {
     invitations: Vec<Invitation>,
     names: HashMap<u32, String>,
     /// Set to send players' traffic to each other through us.
-    pub relay: Option<RaceRelay>,
+    pub race_tunnel: Option<RaceTunnel>,
     /// Who accepted whom, stored both ways.
     friendships: HashSet<(u32, u32)>,
     /// (who blocked, whom), as kept in the database. Everybody else is a friend.
@@ -233,8 +233,8 @@ impl Matchmaking {
         for (&pid, &(vip, ip)) in &self.tunnelled {
             w = w.u32(pid).bytes(&vip).string(&ip.to_string());
         }
-        let relay = self.relay.as_ref().map(RaceRelay::save);
-        w.buffer(&relay.unwrap_or_default()).0
+        let tunnel = self.race_tunnel.as_ref().map(RaceTunnel::save);
+        w.buffer(&tunnel.unwrap_or_default()).0
     }
 
     /// Reads what `save` wrote. `None` if it is damaged.
@@ -272,15 +272,15 @@ impl Matchmaking {
             self.tunnelled.insert(pid, (vip, r.string()?.parse().ok()?));
         }
         let saved = r.buffer()?;
-        if let Some(relay) = self.relay.as_mut().filter(|_| !saved.is_empty()) {
-            relay.restore(saved)?;
+        if let Some(tunnel) = self.race_tunnel.as_mut().filter(|_| !saved.is_empty()) {
+            tunnel.restore(saved)?;
         }
         Some(())
     }
 
     /// Remembers where a player can be reached, from `Register`.
     pub fn register_stations(&mut self, pid: u32, urls: Vec<String>) {
-        if let Some(relay) = &mut self.relay {
+        if let Some(tunnel) = &mut self.race_tunnel {
             let addresses = urls
                 .iter()
                 .filter_map(|url| endpoint(url))
@@ -289,7 +289,7 @@ impl Matchmaking {
                     Some(std::net::SocketAddr::new(ip, port.parse().ok()?))
                 })
                 .collect();
-            relay.set_addresses(pid, addresses);
+            tunnel.set_addresses(pid, addresses);
         }
         self.stations.insert(pid, urls);
     }
@@ -297,13 +297,13 @@ impl Matchmaking {
     /// For NAT traversal: `pid` wants these stations to probe it. Returns the
     /// URL they should probe and who they are.
     pub fn probe(&mut self, pid: u32, targets: &[String]) -> Option<(String, Vec<u32>)> {
-        if let Some(relay) = &self.relay {
+        if let Some(tunnel) = &self.race_tunnel {
             // The targets are our ports. A probe goes to one player at a time,
             // so that its URL can be the one meant for them.
-            let ip = relay.ip().to_string();
+            let ip = tunnel.ip().to_string();
             let target = targets.iter().find_map(|url| {
                 let (address, port) = endpoint(url)?;
-                (address == ip).then(|| relay.target(pid, port.parse().ok()?))?
+                (address == ip).then(|| tunnel.target(pid, port.parse().ok()?))?
             });
             if let Some(target) = target {
                 let own = self.stations_for(target, pid)?.into_iter().next()?;
@@ -331,16 +331,16 @@ impl Matchmaking {
     pub fn stations_for(&mut self, viewer: u32, target: u32) -> Option<Vec<String>> {
         let direct = self.stations_of(target)?;
         let ours = viewer != target && !self.tunnelled.contains_key(&target);
-        let Some(relay) = self.relay.as_mut().filter(|_| ours) else {
+        let Some(tunnel) = self.race_tunnel.as_mut().filter(|_| ours) else {
             return Some(direct);
         };
-        match relay.port(viewer, target) {
+        match tunnel.port(viewer, target) {
             Ok(port) => {
-                let url = format!("prudp:/address={};port={port};sid=15", relay.ip());
+                let url = format!("prudp:/address={};port={port};sid=15", tunnel.ip());
                 Some(vec![tag_url(&url, target)])
             }
             Err(error) => {
-                eprintln!("Race relay: {error}");
+                log_warn!("Race tunnel: {error}");
                 Some(direct)
             }
         }

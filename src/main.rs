@@ -1,9 +1,12 @@
+#[macro_use]
+mod logging;
+
 mod accounts;
 mod crypto;
 mod limits;
 mod matchmaking;
 mod prudp;
-mod racerelay;
+mod racetunnel;
 mod relay;
 mod rmc;
 mod server;
@@ -25,7 +28,9 @@ Addresses are host:port. The secure server uses the next port up.
 Environment:
   SPLITSECPC_DATABASE  PostgreSQL connection string (default: local socket,
                        user and database splitsecpclive)
-  SPLITSECPC_ADDRESS   address the game reaches the server at (default: 127.0.0.1)";
+  SPLITSECPC_ADDRESS   address the game reaches the server at (default: 127.0.0.1)
+  SPLITSECPC_LOG       error, warn, info or debug (default: warn; debug in
+                       debug builds)";
 
 /// UDP sockets report ICMP errors from earlier sends on receive (notably on
 /// Windows), which must not take the whole process down.

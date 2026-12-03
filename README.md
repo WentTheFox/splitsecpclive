@@ -3,7 +3,7 @@
 A self-hostable multiplayer server and relay for [Split/Second](https://store.steampowered.com/app/297860/SplitSecond/), whose original servers were shut down relatively soon after launch.
 
 > [!IMPORTANT]
-> **You can sign in, open a public lobby and join it from a second game, invite another player into a private one and run a two-player race to its results over a LAN.** Playing across different networks is untested. Every other signed-in player counts as your friend; removing one in the game's friends list blocks them, and adding them again by name unblocks them. Join notifications are experimental, there are no leaderboards, and relaying race traffic is experimental.
+> **You can sign in, open a public lobby and join it from a second game, invite another player into a private one and run a two-player race to its results over a LAN.** Playing across different networks is untested. Every other signed-in player counts as your friend; removing one in the game's friends list blocks them, and adding them again by name unblocks them. Join notifications are experimental, there are no leaderboards, and tunnelling race traffic is experimental.
 
 ## How it works
 
@@ -56,18 +56,23 @@ This creates the account, or resets its password, and prints a new game password
 
 ## Running
 
+Release builds log warnings and errors only, which includes anything unrecognised; debug builds (`cargo run`) log everything. `SPLITSECPC_LOG=error|warn|info|debug` overrides either. `info` includes player names and IP addresses, `debug` every packet.
+
+**Terms:** a *tunnel* carries race traffic (game to game) through the server. The *relay* (`splitsecpclive relay`) forwards everything else, the game's traffic with the server.
+
 Optional switches, each enabled by setting it to `1`:
 
 | Variable | Effect |
 | -------- | ------ |
 | `SPLITSECPC_OPEN_REGISTRATION` | The game may create accounts and change passwords by itself (guest login), as Back on Air's `online_autologin` does. Anyone who can reach the server can then register |
-| `SPLITSECPC_TUNNEL` | Serve the relay port of Back on Air's patch (`online_relay`), two ports above the main one (`31122`) |
+| `SPLITSECPC_TUNNEL` | Tunnel race traffic for games patched with Back on Air (their `online_relay` setting), two ports above the main one (`31122`) |
+| `SPLITSECPC_TUNNEL_ONLY` | With the above: never tell patched games where each other are, so all their traffic goes through the server. Not tried with the game yet |
 
-With both on, two games patched with Back on Air signed in automatically and joined a private lobby. Their relay carried traffic only briefly before the games connected directly, so a race through it is untested.
+With both on, two games patched with Back on Air signed in automatically and joined a private lobby. The tunnel carried traffic only briefly before the games connected directly, so a race through it is untested.
 
 Stop the server with Ctrl+C or `SIGTERM` and it saves its sessions and lobbies to the database; started again within five minutes, it carries on with them. A server that is killed or crashes loses them, and signed-in games hang until closed.
 
-**Experimental race relay:** players normally send race traffic directly to each other. Set `SPLITSECPC_RACE_RELAY` to the server's IPv4 address, as players reach it, to carry that traffic through the server instead, on UDP ports from `31200` up. Tested on a LAN only. Do not enable it on a public server yet: it can be made to send to addresses players claim, and never frees ports.
+**Experimental race tunnel for unpatched games:** players normally send race traffic directly to each other. Set `SPLITSECPC_RACE_TUNNEL` to the server's IPv4 address, as players reach it, to carry that traffic through the server instead, on UDP ports from `31200` up. Tested on a LAN only. Do not enable it on a public server yet: it can be made to send to addresses players claim, and never frees ports.
 
 Set `SPLITSECPC_NOTIFICATIONS=1` to tell players when others join or leave their lobby. It is off by default because the message layout is unverified.
 
@@ -96,7 +101,7 @@ Some routers and DNS resolvers refuse public answers that point to `127.0.0.1` (
 
 ## Helping out
 
-The most useful thing right now is a log of what the game asks for. Run the server, use the online menus, and open an issue with the output; lines containing `TODO` are the unimplemented parts. Logs include IP addresses, usernames and session data, so remove what you don't want to publish.
+The most useful thing right now is a log of what the game asks for. Run the server with `SPLITSECPC_LOG=debug`, use the online menus, and open an issue with the output; lines containing `TODO` are the unimplemented parts. Logs include IP addresses, usernames and session data, so remove what you don't want to publish.
 
 ## Protocol notes
 
@@ -166,7 +171,7 @@ RECV <<< 3f31310c04eb55f6010004eb55f6f5
 
  * Verify public races (reportedly 3 players)
  * Verify notifications; a real, stored friends list
- * Make the race relay safe for public servers, and test it across routers
+ * Make the race tunnel safe for public servers, and test it across routers
  * A web service to register and manage game passwords
 
 ## Thanks

@@ -16,7 +16,7 @@ use crate::crypto::{self, payload_cipher};
 use crate::limits::Buckets;
 use crate::matchmaking::Matchmaking;
 use crate::prudp::*;
-use crate::racerelay::RaceRelay;
+use crate::racetunnel::RaceTunnel;
 use crate::rmc::{Reader, Request, Writer};
 use crate::tunnel::Tunnel;
 use crate::{hex, is_transient};
@@ -52,7 +52,7 @@ const MAX_PER_ADDRESS: usize = 8;
 const MAX_AHEAD: u16 = 32;
 /// How long a ticket may be used to connect.
 const TICKET_LIFETIME: Duration = Duration::from_secs(120);
-const RACE_RELAY_PORT: u16 = 31200;
+const RACE_TUNNEL_PORT: u16 = 31200;
 /// Payload bytes of one DATA packet of ours.
 const MAX_FRAGMENT: usize = 900;
 const RESEND_AFTER: Duration = Duration::from_millis(1500);
@@ -269,12 +269,12 @@ impl Server {
                 (TYPE_CONNECT, _) => signature,
                 (_, Some(connection)) => connection.signature,
                 (_, None) => {
-                    println!("DROP packet from {peer}, which is not connected");
+                    log_warn!("DROP packet from {peer}, which is not connected");
                     return Vec::new();
                 }
             };
             if packet.signature != expected {
-                println!("DROP wrongly signed packet from {peer}");
+                log_warn!("DROP wrongly signed packet from {peer}");
                 return Vec::new();
             }
         }
@@ -303,13 +303,13 @@ impl Server {
                 };
                 let reply = reply_to(packet, FLAG_ACK, connection.client_signature, Vec::new());
                 if packet.kind == TYPE_DISCONNECT {
-                    println!("{:?}: {peer} disconnected", self.service);
+                    log_info!("{:?}: {peer} disconnected", self.service);
                     self.drop_connection(key);
                 }
                 vec![reply.encode()]
             }
             _ => {
-                println!("TODO no reply for {packet:?}");
+                log_warn!("TODO no reply for {packet:?}");
                 Vec::new()
             }
         }
@@ -408,7 +408,7 @@ impl Server {
             return;
         }
         for notice in notices {
-            println!("Notify: {notice:?}");
+            log_info!("Notify: {notice:?}");
             let data = Writer::default()
                 .u32(notice.source)
                 .u32(notice.kind)
@@ -453,7 +453,7 @@ impl Server {
                 self.outbox.push((key.0, unacked.datagram.clone()));
             }
             if lost || idle > limit {
-                println!("{:?}: {} timed out", self.service, key.0);
+                log_warn!("{:?}: {} timed out", self.service, key.0);
                 dead.push(key);
                 continue;
             }
@@ -499,7 +499,7 @@ impl Server {
                 || from_there >= MAX_PER_ADDRESS
                 || !self.limits.connects.allow(&ip, Instant::now())
             {
-                println!("{:?}: refused CONNECT from {}", self.service, key.0);
+                log_warn!("{:?}: refused CONNECT from {}", self.service, key.0);
                 return Vec::new();
             }
         }
@@ -524,10 +524,10 @@ impl Server {
         let mut body = vec![0; 4];
         if self.service == Service::Secure {
             let Some((pid, response)) = self.check_ticket(payload) else {
-                println!("Secure: rejected CONNECT from {}: {}", key.0, hex(payload));
+                log_warn!("Secure: rejected CONNECT from {}: {}", key.0, hex(payload));
                 return Vec::new();
             };
-            println!("Secure: {} connected as PID {pid}", key.0);
+            log_info!("Secure: {} connected as PID {pid}", key.0);
             connection.pid = Some(pid);
             body.extend(response);
             // A player signing in again replaces their old connection.
@@ -623,7 +623,7 @@ impl Server {
     fn data(&mut self, key: (SocketAddr, u8), packet: &Packet) -> Vec<Vec<u8>> {
         let peer = key.0;
         let Some(connection) = self.connections.get_mut(&key) else {
-            println!("DROP DATA from {peer}, which is not connected");
+            log_warn!("DROP DATA from {peer}, which is not connected");
             return Vec::new();
         };
         let Some((&fragment, payload)) = packet.body.split_first() else {
@@ -676,25 +676,27 @@ impl Server {
         let response =
             response.or_else(|| request.as_ref().map(|r| r.error(ERROR_NOT_IMPLEMENTED)));
         match &request {
-            Some(r) => println!(
-                "{:?}: protocol {:#04x} method {} call {} {}{}",
-                self.service,
-                r.protocol,
-                r.method,
-                r.call,
-                hex(&r.parameters),
+            Some(r) => {
+                let line = format!(
+                    "{:?}: protocol {:#04x} method {} call {} {}",
+                    self.service,
+                    r.protocol,
+                    r.method,
+                    r.call,
+                    hex(&r.parameters)
+                );
                 if answered {
-                    ""
+                    log_debug!("{line}");
                 } else {
-                    " -- TODO answered with an error"
-                },
-            ),
+                    log_warn!("{line} -- unknown call, answered with an error");
+                }
+            }
             // A request has the high bit of its protocol ID set; without it,
             // this answers a call of ours.
             None if message.get(4).is_some_and(|p| p & 0x80 == 0) => {
-                println!("{:?}: answer to our call {}", self.service, hex(&message))
+                log_debug!("{:?}: answer to our call {}", self.service, hex(&message))
             }
-            None => println!("{:?}: TODO unknown message {}", self.service, hex(&message)),
+            None => log_warn!("{:?}: TODO unknown message {}", self.service, hex(&message)),
         }
 
         self.send_notices();
@@ -728,7 +730,7 @@ impl Server {
                 if !self.limits.logins.allow(&peer.ip(), now)
                     || !self.limits.names.allow(&by_name, now)
                 {
-                    println!("Login: too many attempts from {}", peer.ip());
+                    log_warn!("Login: too many attempts from {}", peer.ip());
                     return Some(request.error(ERROR_ACCESS_DENIED));
                 }
                 let found = if name == GUEST_NAME && self.config.open_registration {
@@ -743,7 +745,7 @@ impl Server {
                 let account = match found {
                     Ok(Some(account)) => account,
                     Ok(None) => {
-                        println!("Login: no account named {name:?}");
+                        log_info!("Login: no account named {name:?}");
                         // A normal answer holding the error: only then does
                         // the game offer to create the account.
                         let data = Writer::default()
@@ -757,11 +759,11 @@ impl Server {
                         return Some(request.success(&data.0));
                     }
                     Err(error) => {
-                        eprintln!("Login: account lookup failed: {error}");
+                        log_error!("Login: account lookup failed: {error}");
                         return None;
                     }
                 };
-                println!("Login: {name:?} is PID {}", account.pid);
+                log_info!("Login: {name:?} is PID {}", account.pid);
                 self.lobbies().set_name(account.pid, name);
                 let ticket = self.ticket(account);
                 let url = format!(
@@ -795,7 +797,7 @@ impl Server {
                 let account = match self.config.accounts.by_pid(wanted) {
                     Ok(account) => account?,
                     Err(error) => {
-                        eprintln!("RequestTicket: account lookup failed: {error}");
+                        log_error!("RequestTicket: account lookup failed: {error}");
                         return None;
                     }
                 };
@@ -810,7 +812,7 @@ impl Server {
                 let urls = (0..count.min(16))
                     .map(|_| parameters.string())
                     .collect::<Option<Vec<_>>>()?;
-                println!("Register: PID {pid} has {urls:?}");
+                log_info!("Register: PID {pid} has {urls:?}");
                 let url = format!(
                     "prudp:/address={};port={};sid=15;type=3",
                     peer.ip(),
@@ -876,12 +878,12 @@ impl Server {
                         } else {
                             match self.config.accounts.create(&name, hash) {
                                 Ok(true) => {
-                                    println!("CreateAccount: {name:?}");
+                                    log_info!("CreateAccount: {name:?}");
                                     RESULT_OK
                                 }
                                 Ok(false) => ERROR_USERNAME_EXISTS,
                                 Err(error) => {
-                                    eprintln!("CreateAccount failed: {error}");
+                                    log_error!("CreateAccount failed: {error}");
                                     return None;
                                 }
                             }
@@ -935,10 +937,10 @@ impl Server {
                 if let Some(other) = other.filter(|&other| other != pid) {
                     let blocked = method == 7;
                     if let Err(error) = self.config.accounts.set_block(pid, other, blocked) {
-                        eprintln!("Friends: storing the block failed: {error}");
+                        log_error!("Friends: storing the block failed: {error}");
                     } else {
                         let verb = if blocked { "blocked" } else { "unblocked" };
-                        println!("Friends: PID {pid} {verb} PID {other}");
+                        log_info!("Friends: PID {pid} {verb} PID {other}");
                         self.lobbies().set_block(pid, other, blocked);
                     }
                 }
@@ -1003,7 +1005,7 @@ impl Server {
         let count = reader.u32()?.min(16);
         let targets: Vec<String> = (0..count).map(|_| reader.string()).collect::<Option<_>>()?;
         let (own, others) = self.lobbies().probe(pid, &targets)?;
-        println!("Probe: asking PIDs {others:?} to probe {own}");
+        log_info!("Probe: asking PIDs {others:?} to probe {own}");
         let own = Writer::default().string(&own).0;
         for other in others {
             self.call_client(other, PROTOCOL_NAT, 2, &own);
@@ -1028,7 +1030,7 @@ impl Server {
 /// Serves until asked to stop, then hands the server back.
 fn serve(socket: UdpSocket, mut server: Server, stop: &AtomicBool) -> io::Result<Server> {
     let service = server.service;
-    println!("LSTN {} {service:?}", socket.local_addr()?);
+    log_info!("LSTN {} {service:?}", socket.local_addr()?);
     let started = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();
@@ -1045,7 +1047,7 @@ fn serve(socket: UdpSocket, mut server: Server, stop: &AtomicBool) -> io::Result
             ticked = Instant::now();
             for (peer, datagram) in server.tick(ticked) {
                 if let Err(error) = socket.send_to(&datagram, peer) {
-                    eprintln!("Send to {peer} failed: {error}");
+                    log_warn!("Send to {peer} failed: {error}");
                 }
             }
         }
@@ -1068,14 +1070,14 @@ fn serve(socket: UdpSocket, mut server: Server, stop: &AtomicBool) -> io::Result
             .unwrap_or_default()
             .saturating_sub(started)
             .as_secs_f32();
-        println!(
+        log_debug!(
             "RECV <<< {at:.1}s {service:?} {peer} {} ({length} bytes)",
             hex(data)
         );
         let packet = match Packet::parse(data) {
             Ok(packet) => packet,
             Err(error) => {
-                println!("DROP {error:?}");
+                log_warn!("DROP {error:?}");
                 continue;
             }
         };
@@ -1090,8 +1092,8 @@ fn serve(socket: UdpSocket, mut server: Server, stop: &AtomicBool) -> io::Result
         outgoing.extend(server.take_outbox());
         for (peer, response) in outgoing {
             match socket.send_to(&response, peer) {
-                Ok(_) => println!("SEND >>> {at:.1}s {service:?} {peer} {}", hex(&response)),
-                Err(error) => eprintln!("Send to {peer} failed: {error}"),
+                Ok(_) => log_debug!("SEND >>> {at:.1}s {service:?} {peer} {}", hex(&response)),
+                Err(error) => log_warn!("Send to {peer} failed: {error}"),
             }
         }
     }
@@ -1101,10 +1103,16 @@ fn switched_on(variable: &str) -> bool {
     std::env::var(variable).is_ok_and(|value| value == "1")
 }
 
-/// The relay port of Back on Air's patch.
-fn serve_tunnel(socket: UdpSocket, config: Arc<Config>, stop: &AtomicBool) -> io::Result<()> {
+/// The port Back on Air's patch tunnels through.
+fn serve_tunnel(
+    socket: UdpSocket,
+    config: Arc<Config>,
+    stop: &AtomicBool,
+    tunnel_only: bool,
+) -> io::Result<()> {
     socket.set_read_timeout(Some(Duration::from_millis(500)))?;
     let mut tunnel = Tunnel::default();
+    tunnel.tunnel_only = tunnel_only;
     let mut buffer = [0; 2048];
     while !stop.load(Ordering::Relaxed) {
         let (length, from) = match socket.recv_from(&mut buffer) {
@@ -1112,14 +1120,13 @@ fn serve_tunnel(socket: UdpSocket, config: Arc<Config>, stop: &AtomicBool) -> io
             Err(error) if is_quiet(&error) => continue,
             Err(error) => return Err(error),
         };
-        let lobbies = config.matchmaking.lock().expect("matchmaking lock");
         let reply = tunnel.datagram(&buffer[..length], from, Instant::now(), &|a, b| {
+            let lobbies = config.matchmaking.lock().expect("matchmaking lock");
             lobbies.tunnel_pair(a, b)
         });
-        drop(lobbies);
         if let Some((to, datagram)) = reply {
             if let Err(error) = socket.send_to(&datagram, to) {
-                eprintln!("Tunnel: sending to {to} failed: {error}");
+                log_warn!("Tunnel: sending to {to} failed: {error}");
             }
         }
     }
@@ -1145,15 +1152,15 @@ pub fn run(listen: &str, database: &str, public_address: &str) -> io::Result<()>
     );
     let secure = UdpSocket::bind(address)?;
     let mut matchmaking = Matchmaking::default();
-    if let Ok(ip) = std::env::var("SPLITSECPC_RACE_RELAY") {
+    if let Ok(ip) = std::env::var("SPLITSECPC_RACE_TUNNEL") {
         let ip = ip.parse().map_err(|_| {
             io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "SPLITSECPC_RACE_RELAY must be an IPv4 address",
+                "SPLITSECPC_RACE_TUNNEL must be an IPv4 address",
             )
         })?;
-        println!("Race relay (experimental) on {ip}, from port {RACE_RELAY_PORT}");
-        matchmaking.relay = Some(RaceRelay::new(ip, RACE_RELAY_PORT));
+        log_info!("Race tunnel (experimental) on {ip}, from port {RACE_TUNNEL_PORT}");
+        matchmaking.race_tunnel = Some(RaceTunnel::new(ip, RACE_TUNNEL_PORT));
     }
     matchmaking.blocks = accounts
         .blocks()
@@ -1164,7 +1171,7 @@ pub fn run(listen: &str, database: &str, public_address: &str) -> io::Result<()>
     // The ticket key stays the same, so that tickets survive a restart too.
     let saved = saved.as_deref().and_then(SavedState::read);
     let ticket_key = saved.as_ref().map_or_else(crypto::random, |s| s.ticket_key);
-    let relay_enabled = matchmaking.relay.is_some();
+    let race_tunnel = matchmaking.race_tunnel.is_some();
     let config = Arc::new(Config {
         accounts: Box::new(accounts),
         secure_address: public_address.to_string(),
@@ -1179,8 +1186,8 @@ pub fn run(listen: &str, database: &str, public_address: &str) -> io::Result<()>
         let lobbies = secure_server.lobbies().restore(&state.matchmaking);
         let restored = lobbies.and_then(|()| secure_server.restore(&state.connections));
         match restored {
-            Some(()) => println!(
-                "Restored {} connections (race relay: {relay_enabled})",
+            Some(()) => log_info!(
+                "Restored {} connections (race tunnel: {race_tunnel})",
                 secure_server.connections.len()
             ),
             None => {
@@ -1200,11 +1207,13 @@ pub fn run(listen: &str, database: &str, public_address: &str) -> io::Result<()>
         let mut address = address;
         address.set_port(address.port().saturating_add(1));
         let socket = UdpSocket::bind(address)?;
-        println!("Tunnel for patched games on {address}");
+        let tunnel_only = switched_on("SPLITSECPC_TUNNEL_ONLY");
+        let how = if tunnel_only { ", all traffic" } else { "" };
+        log_info!("Tunnel for patched games on {address}{how}");
         let (config, stopping) = (Arc::clone(&config), Arc::clone(&stop));
         thread::spawn(move || {
-            if let Err(error) = serve_tunnel(socket, config, &stopping) {
-                eprintln!("Tunnel stopped: {error}");
+            if let Err(error) = serve_tunnel(socket, config, &stopping, tunnel_only) {
+                log_error!("Tunnel stopped: {error}");
             }
         });
     }
@@ -1222,7 +1231,7 @@ pub fn run(listen: &str, database: &str, public_address: &str) -> io::Result<()>
     Database::connect(database)
         .and_then(|d| d.save_state(&state.write()))
         .map_err(io::Error::other)?;
-    println!(
+    log_info!(
         "Stopped; saved {} connections",
         secure_server.connections.len()
     );

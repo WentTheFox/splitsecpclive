@@ -1,5 +1,5 @@
-//! The relay port of Back on Air's patch, for pairs of patched games that cannot
-//! reach each other. A patched game gives itself a virtual address (10.254.x.y)
+//! The tunnel for games patched with Back on Air: their race traffic, when they
+//! cannot reach each other or the server keeps it to itself. A patched game gives itself a virtual address (10.254.x.y)
 //! and sends what is meant for another such address here, when it has no direct
 //! path.
 //!
@@ -33,6 +33,8 @@ const MAX_PAYLOAD: usize = 1400;
 const MAX_REGISTRATIONS: usize = 1024;
 const MAX_PER_ADDRESS: usize = 8;
 const LIFETIME: Duration = Duration::from_secs(90);
+/// How often the expired are cleared away, rather than on every datagram.
+const SWEEP: Duration = Duration::from_secs(1);
 /// A race goes on when a lobby connection drops.
 const PAIR_LIFETIME: Duration = Duration::from_secs(1800);
 
@@ -54,7 +56,12 @@ struct Registration {
 }
 
 pub struct Tunnel {
+    /// Never say where a player is, so that no direct path is ever made.
+    pub tunnel_only: bool,
     registrations: HashMap<VirtualAddress, Registration>,
+    /// The virtual address registered from a real one.
+    senders: HashMap<SocketAddr, VirtualAddress>,
+    swept: Option<Instant>,
     pairs: HashMap<[VirtualAddress; 2], Instant>,
     secret: [u8; 16],
     hellos: Buckets<IpAddr>,
@@ -86,6 +93,9 @@ fn endpoint(address: SocketAddr) -> [u8; 6] {
 impl Default for Tunnel {
     fn default() -> Self {
         Tunnel {
+            tunnel_only: false,
+            senders: HashMap::new(),
+            swept: None,
             registrations: HashMap::new(),
             pairs: HashMap::new(),
             secret: crypto::random(),
@@ -109,10 +119,7 @@ impl Tunnel {
         now: Instant,
         together: &Together,
     ) -> Option<(SocketAddr, Vec<u8>)> {
-        self.registrations
-            .retain(|_, r| now.saturating_duration_since(r.seen) <= LIFETIME);
-        self.pairs
-            .retain(|_, at| now.saturating_duration_since(*at) <= PAIR_LIFETIME);
+        self.sweep(now);
         match *data.strip_prefix(MAGIC)?.first()? {
             HELLO if data.len() == HELLO_LENGTH => self.hello(data, from, now),
             SEND if data.len() > HEADER && data.len() <= HEADER + MAX_PAYLOAD => {
@@ -121,6 +128,23 @@ impl Tunnel {
             PEER if data.len() == PEER_LENGTH => self.peer(data, from, now, together),
             _ => None,
         }
+    }
+
+    fn sweep(&mut self, now: Instant) {
+        if self
+            .swept
+            .is_some_and(|at| now.saturating_duration_since(at) < SWEEP)
+        {
+            return;
+        }
+        self.swept = Some(now);
+        self.registrations
+            .retain(|_, r| now.saturating_duration_since(r.seen) <= LIFETIME);
+        let registrations = &self.registrations;
+        self.senders
+            .retain(|_, vip| registrations.contains_key(vip));
+        self.pairs
+            .retain(|_, at| now.saturating_duration_since(*at) <= PAIR_LIFETIME);
     }
 
     /// Claims, or keeps alive, a virtual address.
@@ -145,12 +169,16 @@ impl Tunnel {
                 if proof != tag(&r.key, &[&data[..22]]) {
                     return welcome(1, &[0; 22]);
                 }
+                self.senders.remove(&r.address);
+                self.senders.insert(from, claimed);
                 r.address = from;
             }
             Some(_) => {}
             None => {
                 // A restarted game claims a new address.
-                self.registrations.retain(|_, r| r.address != from);
+                if let Some(old) = self.senders.remove(&from) {
+                    self.registrations.remove(&old);
+                }
                 let there = self.registrations.values();
                 let there = there.filter(|r| r.address.ip() == from.ip()).count();
                 if !self.hellos.allow(&from.ip(), now)
@@ -168,6 +196,7 @@ impl Tunnel {
                     private: false,
                 };
                 self.registrations.insert(claimed, registration);
+                self.senders.insert(from, claimed);
             }
         }
         let r = self.registrations.get_mut(&claimed)?;
@@ -192,10 +221,11 @@ impl Tunnel {
         now: Instant,
         together: &Together,
     ) -> Option<(VirtualAddress, [u8; 16], VirtualAddress)> {
-        let (&source, r) = self
+        let source = *self.senders.get(&from)?;
+        let r = self
             .registrations
-            .iter_mut()
-            .find(|(_, r)| r.address == from)?;
+            .get_mut(&source)
+            .filter(|r| r.address == from)?;
         if data[12..20] != tag(&r.key, signed) {
             return None;
         }
@@ -209,7 +239,13 @@ impl Tunnel {
             .address;
         let mut pair = [source, to];
         pair.sort_unstable();
-        if together((source, from.ip()), (to, there.ip())) {
+        // The lobbies are behind a lock, so a pair known a moment ago is not
+        // asked about again for every datagram.
+        let fresh = self
+            .pairs
+            .get(&pair)
+            .is_some_and(|&at| now.saturating_duration_since(at) < SWEEP);
+        if !fresh && together((source, from.ip()), (to, there.ip())) {
             self.pairs.insert(pair, now);
         }
         self.pairs.contains_key(&pair).then_some((source, key, to))
@@ -246,7 +282,7 @@ impl Tunnel {
     ) -> Option<(SocketAddr, Vec<u8>)> {
         let (source, key, to) = self.check(data, &[&data[..12]], from, now, together)?;
         let other = self.registrations.get(&to)?;
-        if other.private || !self.packets.allow(&source, now) {
+        if self.tunnel_only || other.private || !self.packets.allow(&source, now) {
             return None;
         }
         let mut pair = [source, to];
@@ -280,6 +316,25 @@ mod tests {
 
     fn from(port: u16) -> SocketAddr {
         SocketAddrV4::new(Ipv4Addr::new(192, 0, 2, 1), port).into()
+    }
+
+    #[test]
+    fn a_tunnel_only_tunnel_never_says_where_a_player_is() {
+        for tunnel_only in [false, true] {
+            let mut tunnel = Tunnel {
+                tunnel_only,
+                ..Tunnel::default()
+            };
+            let now = Instant::now();
+            let together: &Together = &|_, _| true;
+            let (_, welcome) = tunnel.datagram(&hello(1), from(1), now, together).unwrap();
+            tunnel.datagram(&hello(2), from(2), now, together).unwrap();
+            let head = [MAGIC, &[PEER], &[10, 254, 0, 2], &[0; 4]].concat();
+            let mut ask = [&head[..], &tag(&welcome[17..33], &[&head])].concat();
+            ask.resize(PEER_LENGTH, 0);
+            let answer = tunnel.datagram(&ask, from(1), now, together);
+            assert_eq!(answer.is_none(), tunnel_only);
+        }
     }
 
     #[test]

@@ -31,11 +31,11 @@ pub fn run(listen: &str, remote: &str) -> io::Result<()> {
     };
     let secure = UdpSocket::bind(next(local.local_addr()?))?;
     let secure_remote = next(remote);
-    println!("Relaying {} -> {remote}", local.local_addr()?);
-    println!("Relaying {} -> {secure_remote}", secure.local_addr()?);
+    log_info!("Relaying {} -> {remote}", local.local_addr()?);
+    log_info!("Relaying {} -> {secure_remote}", secure.local_addr()?);
     thread::spawn(move || {
         if let Err(error) = forward(secure, secure_remote) {
-            eprintln!("Secure relay stopped: {error}");
+            log_error!("Secure relay stopped: {error}");
         }
     });
     forward(local, remote)
@@ -55,13 +55,13 @@ fn forward(local: UdpSocket, remote: SocketAddr) -> io::Result<()> {
         let session = match sessions.entry(client) {
             std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
             std::collections::hash_map::Entry::Vacant(entry) => {
-                println!("New client {client}");
+                log_info!("New client {client}");
                 entry.insert(open(Arc::clone(&local), client, remote)?)
             }
         };
         *session.last_sent.lock().unwrap() = Instant::now();
         if let Err(error) = session.upstream.send(&buffer[..length]) {
-            eprintln!("Send to {remote} failed: {error}");
+            log_warn!("Send to {remote} failed: {error}");
         }
     }
 }
@@ -85,7 +85,7 @@ fn open(local: Arc<UdpSocket>, client: SocketAddr, remote: SocketAddr) -> io::Re
             match receiver.recv(&mut buffer) {
                 Ok(length) => {
                     if let Err(error) = local.send_to(&buffer[..length], client) {
-                        eprintln!("Send to {client} failed: {error}");
+                        log_warn!("Send to {client} failed: {error}");
                     }
                 }
                 Err(error)
@@ -99,14 +99,14 @@ fn open(local: Arc<UdpSocket>, client: SocketAddr, remote: SocketAddr) -> io::Re
                     }
                 }
                 // The remote being down is reported here; the game will retry.
-                Err(error) if is_transient(&error) => eprintln!("{remote}: {error}"),
+                Err(error) if is_transient(&error) => log_warn!("{remote}: {error}"),
                 Err(error) => {
-                    eprintln!("Receiving for {client} failed: {error}");
+                    log_error!("Receiving for {client} failed: {error}");
                     break;
                 }
             }
         }
-        println!("Client {client} closed");
+        log_info!("Client {client} closed");
     });
 
     Ok(Session {
