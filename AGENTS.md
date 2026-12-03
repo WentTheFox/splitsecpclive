@@ -28,9 +28,11 @@ Any unhandled call is answered with an error, since an unanswered one freezes th
 
 Known: a crashed or force-closed game stays in a shared lobby until `IDLE_DROP_IN_GAME` (20 minutes of silence) or until it signs in again from the same port. Idle games ping about every 10 s; the longest silence in this project's logs was 49 s, while Back on Air saw a live racing game silent for 75 s.
 
+Verified against the deployed server (`splitsecpclive.went.tf`, given to games by name) with unmodified games and the desktop app: account creation from the game's own prompt, sign-in, and an invitation from one game to another. Joining failed ("no longer exists") with one game in a virtual machine behind its own NAT. The secure connection goes straight to the server, not through the app.
+
 Restart limit: a game that was polling (friends screen) while the server was down for a few seconds stayed on "please wait" afterwards, sending only pings. Stop and start in one step, with games off the online screens.
 
-Goal: tunnel all race traffic through the server, without peer to peer. For patched games, `SPLITSECPC_TUNNEL_ONLY=1` withholds PEERINFO so they stay on the tunnel (not verified live). Unpatched games only have `racetunnel.rs`, which needs hardening first.
+Goal: tunnel all race traffic through the server, without peer to peer. For patched games, `SPLITSECPC_TUNNEL_ONLY=1` withholds PEERINFO so they stay on the tunnel (not verified live). Unpatched games have `racetunnel.rs` (hardened: only signed-in addresses; not tried with the game since).
 
 Ideas: 2-player public races with a server-side mock player that quits at race start. It would have to speak the undecoded peer-to-peer protocol; logging tunnelled lobby traffic is the way in.
 
@@ -60,7 +62,9 @@ Open questions:
  * `src/relay.rs`: forwarder for both ports
  * `src/limits.rs`: rate limits
  * `src/tunnel.rs`: tunnel for patched games (`SPLITSECPC_TUNNEL=1`)
- * `src/racetunnel.rs`: experimental tunnel for unpatched games
+ * `src/racetunnel.rs`: tunnel for unpatched games
+ * `desktop/`: player-side tray app, its own workspace; shares `relay.rs`, `describe.rs`, `logging.rs`, `crypto.rs` and `prudp.rs` by path. Test it separately in that folder
+ * `src/describe.rs`: plain words for packets, for the logs
  * `web/`: Laravel for Rust app, its own crate and binary, so deploying it never restarts the game server
 
 ## Conventions

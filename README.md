@@ -15,6 +15,12 @@ Split/Second ──UDP──> server (127.0.0.1:31120)
 Split/Second ──UDP──> relay (127.0.0.1:31120) ──UDP──> server (anywhere)
 ```
 
+## Desktop app
+
+`desktop/` is a tray app for players: it runs the relay to `splitsecpclive.went.tf`, so an unmodified game goes online there. Build it with `cargo build --release` in that folder. The first start copies it into your user folders, adds menu entries and starts it with your computer; the tray menu can switch that off and quit. `--stop` and `--uninstall` do what they say (for desktops without a tray). Another server can be set in its settings file (`~/.config/splitsecpclive/settings`, `%APPDATA%\splitsecpclive\settings` on Windows).
+
+It has been used with the game on Windows (in a virtual machine) and Linux to create an account, sign in and send an invitation. The Linux tray menu is untested.
+
 ## Building
 
 You need Rust 1.88 or newer for the game server (1.99 for the web app in `web/`), and a PostgreSQL server.
@@ -72,7 +78,7 @@ With both on, two games patched with Back on Air signed in automatically and joi
 
 Stop the server with Ctrl+C or `SIGTERM` and it saves its sessions and lobbies to the database; started again within five minutes, it carries on with them. A server that is killed or crashes loses them, and signed-in games hang until closed.
 
-**Experimental race tunnel for unpatched games:** players normally send race traffic directly to each other. Set `SPLITSECPC_RACE_TUNNEL` to the server's IPv4 address, as players reach it, to carry that traffic through the server instead, on UDP ports from `31200` up. Tested on a LAN only. Do not enable it on a public server yet: it can be made to send to addresses players claim, and never frees ports.
+**Race tunnel for unpatched games:** players normally send race traffic directly to each other. Set `SPLITSECPC_RACE_TUNNEL` to the server's IPv4 address, as players reach it, to carry that traffic through the server instead, on UDP ports `31200` to `31327`, which must be reachable. It only sends to the addresses players are signed in from, frees ports when they leave and limits each port's rate. Tested on a LAN only. The server must see players' real IP addresses.
 
 Set `SPLITSECPC_NOTIFICATIONS=1` to tell players when others join or leave their lobby. It is off by default because the message layout is unverified.
 
@@ -171,7 +177,7 @@ RECV <<< 3f31310c04eb55f6010004eb55f6f5
 
  * Verify public races (reportedly 3 players)
  * Verify notifications; a real, stored friends list
- * Make the race tunnel safe for public servers, and test it across routers
+ * Test the race tunnel over the internet
  * A web service to register and manage game passwords
 
 ## Thanks

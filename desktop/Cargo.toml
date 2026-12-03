@@ -1,0 +1,21 @@
+[package]
+name = "splitsecpclive-desktop"
+version = "0.1.0"
+edition = "2021"
+description = "Tray app that connects Split/Second to splitsecpclive"
+
+# Its own workspace: the tray libraries stay out of the game server.
+[workspace]
+
+[dependencies]
+hmac = "0.12"
+md-5 = "0.10"
+miniz_oxide = "0.9.1"
+getrandom = "0.3"
+
+[target.'cfg(unix)'.dependencies]
+ksni = { version = "0.3", features = ["blocking"] }
+
+[target.'cfg(windows)'.dependencies]
+tray-icon = "0.27"
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
