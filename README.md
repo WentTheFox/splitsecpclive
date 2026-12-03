@@ -53,7 +53,7 @@ cargo run -- migrate
 
 In containers, `web/Dockerfile` builds one image for both: it serves the web app on port 8000 (health check at `/up`), and runs the migrations when given `migrate --force`. The root `Dockerfile` builds the game server.
 
-The web app is otherwise still the framework's starting point: registration, 2FA and passkeys are planned.
+On the web app (`/register`), players can make a website account, create game accounts and get new game passwords, and link an account made from inside the game by entering its game password. Password reset emails need a mail service and a queue worker (`queue:work`). 2FA and passkeys are planned.
 
 ```sh
 splitsecpclive account YourName

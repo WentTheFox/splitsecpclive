@@ -8,6 +8,13 @@ impl inertia::Middleware for HandleInertiaRequests {
         Ok(props! {
             name => laravel::config().app.name.clone(),
             status => request.session().ok().and_then(|session| session.get::<String>("status")),
+            // A game password to show once, right after it was made.
+            gamePassword => request.session().ok().and_then(|session| {
+                Some(serde_json::json!({
+                    "account": session.get::<String>("game_account")?,
+                    "password": session.get::<String>("game_password")?,
+                }))
+            }),
         })
     }
 
