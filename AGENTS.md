@@ -12,7 +12,11 @@ Private game invitations, verified: the friends list (`0x14/10`, `01 00` for fri
 
 A two-player race started from a private lobby (Start Game) over the LAN. The server received no further calls when it started, so race traffic goes directly between the games (inferred; UDP 9103 was open both ways).
 
-Not verified: finishing a race and its results, public (3 player) races, play across different networks, whether notifications are required, leave and lobby-closed notifications, and the matchmaking methods neither game has called.
+That race finished with results listing both players (one as DNF when the countdown ran out), again with no server calls.
+
+Both games then returned to the lobby, and a second race started from it.
+
+Not verified: public (3 player) races, play across different networks, whether notifications are required, leave and lobby-closed notifications, and the matchmaking methods neither game has called.
 
 Constraints:
 

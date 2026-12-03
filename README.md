@@ -3,7 +3,7 @@
 A self-hostable multiplayer server and relay for [Split/Second](https://store.steampowered.com/app/297860/SplitSecond/), whose original servers were shut down relatively soon after launch.
 
 > [!IMPORTANT]
-> **You can sign in, open a public lobby and join it from a second game, invite another player into a private one and start a two-player race over a LAN.** Finishing a race and playing across different networks are untested. Every other signed-in player counts as your friend for now. Join notifications are experimental, friendships and invitations are lost on restart, and there are no leaderboards or relay for race traffic.
+> **You can sign in, open a public lobby and join it from a second game, invite another player into a private one and run a two-player race to its results over a LAN.** Playing across different networks is untested. Every other signed-in player counts as your friend for now. Join notifications are experimental, friendships and invitations are lost on restart, and there are no leaderboards or relay for race traffic.
 
 ## How it works
 
@@ -142,7 +142,7 @@ RECV <<< 3f31310c04eb55f6010004eb55f6f5
 
 ## Roadmap
 
- * Verify race results, and public races (reportedly 3 players)
+ * Verify public races (reportedly 3 players)
  * Verify notifications; a real, stored friends list
  * Relaying race traffic between players
  * A web service to register and manage game passwords
