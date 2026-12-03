@@ -1,9 +1,11 @@
 # splitsecpclive
 
-A self-hostable multiplayer server and relay for [Split/Second](https://store.steampowered.com/app/297860/SplitSecond/), whose original servers were shut down relatively soon after launch.
+**Split/Second Community Multiplayer Server**: a self-hostable multiplayer server and relay for [Split/Second](https://store.steampowered.com/app/297860/SplitSecond/), whose original servers were shut down relatively soon after launch.
 
 > [!IMPORTANT]
 > **You can sign in, open a public lobby and join it from a second game, invite another player into a private one and run a two-player race to its results over a LAN.** A two-player race between different networks has worked through the race tunnel; more players are untested. Every other signed-in player counts as your friend; removing one in the game's friends list blocks them, and adding them again by name unblocks them. Join notifications are experimental, there are no leaderboards, and tunnelling race traffic is experimental.
+
+This is an unofficial community project, not affiliated with or endorsed by Disney or Black Rock Studio.
 
 ## How it works
 
@@ -65,7 +67,7 @@ cargo run -- migrate
 
 In containers, `web/Dockerfile` builds one image for both: it serves the web app on port 8000 (health check at `/up`), and runs the migrations when given `migrate --force`. The root `Dockerfile` builds the game server.
 
-On the web app (`/register`), players can make a website account, create game accounts and get new game passwords, and link an account made from inside the game by entering its game password. Password reset emails need a mail service and a queue worker (`queue:work`). 2FA and passkeys are planned.
+On the web app (`/register`), players can make a website account, create game accounts and get new game passwords, and link an account made from inside the game by entering its game password, and unblock players their game accounts blocked. Password reset emails need `MAIL_MAILER=smtp` with `MAIL_HOST`, `MAIL_PORT` and `MAIL_ENCRYPTION` (`starttls`, `tls` or `none`; no authentication), and a queue worker (`queue:work`). 2FA and passkeys are planned.
 
 ```sh
 splitsecpclive account YourName

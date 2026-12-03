@@ -1,18 +1,21 @@
 import { Link, usePage } from '@inertiajs/react';
 import type { ComponentProps, ReactNode } from 'react';
 
+import Disclaimer from './Disclaimer';
+
 export default function Layout({ title, children }: { title: string; children: ReactNode }) {
-    const { status } = usePage<{ status?: string | null }>().props;
+    const { name, status } = usePage<{ name: string; status?: string | null }>().props;
 
     return (
         <div className="min-h-screen bg-zinc-950 px-6 py-10 text-zinc-200">
             <main className="mx-auto flex max-w-lg flex-col gap-6">
                 <Link href="/" className="text-sm text-zinc-500 hover:text-zinc-300">
-                    splitsecpclive
+                    {name}
                 </Link>
                 <h1 className="text-2xl font-semibold">{title}</h1>
                 {status && <p className="rounded border border-emerald-800 bg-emerald-950 p-3 text-sm">{status}</p>}
                 {children}
+                <Disclaimer className="mt-6 border-t border-zinc-800 pt-4 text-zinc-500" />
             </main>
         </div>
     );

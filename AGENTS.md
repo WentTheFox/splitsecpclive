@@ -48,7 +48,7 @@ Constraints:
 
  * The game's password field takes at most 16 characters, rejects some special characters and can't be pasted into.
  * `Login` carries no password, so the server stores the derived Kerberos key, one per username.
- * `web/` has registration, sign-in, password reset and game accounts (create, claim by game password, new password); `web/src/game.rs` copies the server's key and name rules. Tested with `cargo test` only, not in a browser or with the game. Still to do, in order: block list (the server reads `blocks` only at start, so have the database notify it), statistics page, 2FA and passkeys (the framework has neither). "Sign in through Steam" (OpenID 2.0) is wanted there; it can't authenticate the game itself.
+ * `web/` has registration, sign-in, password reset and game accounts (create, claim by game password, new password); `web/src/game.rs` copies the server's key and name rules. Tested with `cargo test` only, not in a browser or with the game. The block list lifts blocks; a database trigger notifies the server, which reloads them (`accounts::watch_blocks`; tested against a database, not with the game). Reset mail uses the `smtp` mailer in `web/src/smtp.rs` (no authentication; tested against a stand-in server, not a real relay) and needs a `queue:work` worker. The `log` mailer writes reset links to the log, so never run the worker with it. Still to do, in order: statistics page, 2FA and passkeys (the framework has neither). "Sign in through Steam" (OpenID 2.0) is wanted there; it can't authenticate the game itself.
 
 Open questions:
 
