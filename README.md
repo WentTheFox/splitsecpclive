@@ -3,7 +3,7 @@
 A self-hostable multiplayer server and relay for [Split/Second](https://store.steampowered.com/app/297860/SplitSecond/), whose original servers were shut down relatively soon after launch.
 
 > [!IMPORTANT]
-> **You can sign in, open a public lobby and join it from a second game, invite another player into a private one and run a two-player race to its results over a LAN.** Playing across different networks is untested. Every other signed-in player counts as your friend; removing one in the game's friends list blocks them, and adding them again by name unblocks them. Join notifications are experimental, there are no leaderboards, and tunnelling race traffic is experimental.
+> **You can sign in, open a public lobby and join it from a second game, invite another player into a private one and run a two-player race to its results over a LAN.** A two-player race between different networks has worked through the race tunnel; more players are untested. Every other signed-in player counts as your friend; removing one in the game's friends list blocks them, and adding them again by name unblocks them. Join notifications are experimental, there are no leaderboards, and tunnelling race traffic is experimental.
 
 ## How it works
 
@@ -21,7 +21,7 @@ Download it from the [releases](https://github.com/WentTheFox/splitsecpclive/rel
 
 `desktop/` is a tray app for players: it runs the relay to `splitsecpclive.went.tf`, so an unmodified game goes online there. Build it with `cargo build --release` in that folder. The first start copies it into your user folders, adds menu entries and starts it with your computer; the tray menu can switch that off and quit. `--stop` and `--uninstall` do what they say (for desktops without a tray). Another server can be set in its settings file (`~/.config/splitsecpclive/settings`, `%APPDATA%\splitsecpclive\settings` on Windows).
 
-It has been used with the game on Windows (in a virtual machine) and Linux to create an account, sign in and send an invitation. The Linux tray menu is untested.
+It has been used with the game on Windows (in a virtual machine) and Linux to create an account, sign in and send an invitation. Races through the deployed server's tunnel have been completed with it on two Linux machines. The Linux tray menu is untested.
 
 ## Building
 
@@ -50,6 +50,8 @@ cp .env.example .env   # set DATABASE_URL if your database differs
 cargo run -- key:generate
 cargo run -- migrate
 ```
+
+In containers, `web/Dockerfile` builds one image for both: it serves the web app on port 8000 (health check at `/up`), and runs the migrations when given `migrate --force`. The root `Dockerfile` builds the game server.
 
 The web app is otherwise still the framework's starting point: registration, 2FA and passkeys are planned.
 
@@ -82,7 +84,7 @@ With both on, two games patched with Back on Air signed in automatically and joi
 
 Stop the server with Ctrl+C or `SIGTERM` and it saves its sessions and lobbies to the database; started again within five minutes, it carries on with them. A server that is killed or crashes loses them, and signed-in games hang until closed.
 
-**Race tunnel for unpatched games:** players normally send race traffic directly to each other. Set `SPLITSECPC_RACE_TUNNEL` to the server's IPv4 address, as players reach it, to carry that traffic through the server instead, on UDP ports `31200` to `31327`, which must be reachable. It only sends to the addresses players are signed in from, frees ports when they leave and limits each port's rate. Tested on a LAN only. The server must see players' real IP addresses.
+**Race tunnel for unpatched games:** players normally send race traffic directly to each other. Set `SPLITSECPC_RACE_TUNNEL` to the server's IPv4 address, as players reach it, to carry that traffic through the server instead, on UDP ports `31200` to `31327`, which must be reachable. It only sends to the addresses players are signed in from, frees ports when they leave and limits each port's rate. A two-player race between different networks has worked. The server must see players' real IP addresses.
 
 Set `SPLITSECPC_NOTIFICATIONS=1` to tell players when others join or leave their lobby. It is off by default because the message layout is unverified.
 
@@ -181,7 +183,7 @@ RECV <<< 3f31310c04eb55f6010004eb55f6f5
 
  * Verify public races (reportedly 3 players)
  * Verify notifications; a real, stored friends list
- * Test the race tunnel over the internet
+ * Test the race tunnel with more than two players
  * A web service to register and manage game passwords
 
 ## Thanks

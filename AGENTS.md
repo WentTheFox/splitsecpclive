@@ -30,6 +30,8 @@ Known: a crashed or force-closed game stays in a shared lobby until `IDLE_DROP_I
 
 Verified against the deployed server (`splitsecpclive.went.tf`, given to games by name) with unmodified games and the desktop app: account creation from the game's own prompt, sign-in, and an invitation from one game to another. Joining failed ("no longer exists") with one game in a virtual machine behind its own NAT. The secure connection goes straight to the server, not through the app.
 
+Verified over the deployed server with two unmodified games (desktop app on each, 2026-12-03): invite, join and complete races through the race tunnel. A packet capture on one machine during a race showed no packets to or from the other, only to the server, at about 6 to 7 datagrams a second each way (about 105 bytes each). Both machines were behind the same home router for that capture. A complete race between different networks also worked, with one machine on a phone hotspot, its traffic going through the race tunnel (server log).
+
 Restart limit: a game that was polling (friends screen) while the server was down for a few seconds stayed on "please wait" afterwards, sending only pings. Stop and start in one step, with games off the online screens.
 
 Goal: tunnel all race traffic through the server, without peer to peer. For patched games, `SPLITSECPC_TUNNEL_ONLY=1` withholds PEERINFO so they stay on the tunnel (not verified live). Unpatched games have `racetunnel.rs` (hardened: only signed-in addresses; not tried with the game since).
@@ -38,7 +40,7 @@ Ideas: 2-player public races with a server-side mock player that quits at race s
 
 On `SIGTERM`/`SIGINT` the server saves sessions and lobbies to `server_state` and restores them if restarted within 5 minutes (verified: two games in a private lobby carried on across a restart; the joiner quit, the host acknowledged the leave notification, was invited again, rejoined and raced). Killing it any other way strands them: they hang on leaving a lobby. Bump `STATE_VERSION` when the saved format changes.
 
-Not verified: public (3 player) races, play across different networks, whether notifications are required, lobby-closed notifications, and the matchmaking methods neither game has called.
+Not verified: public (3 player) races, whether notifications are required, lobby-closed notifications, and the matchmaking methods neither game has called.
 
 Constraints:
 
@@ -48,15 +50,15 @@ Constraints:
 
 Open questions:
 
- * Across routers, the race tunnel is untested; the direct connection may need NAT traversal.
+ * Across routers, the direct connection (without the race tunnel) may need NAT traversal.
 
 ## Plan
 
 Agreed order:
 
-1. Test a race through the race tunnel over the deployed server.
-2. One `splitsecpclive-web` image for the web app and its migrations, replacing `-migrate`. Web-only changes must not rebuild the game server image; a migration must never lag behind the server. The deployment needs telling.
-3. A health check in `web/` for an HTTP uptime monitor: it reports the game server's status, and answers non-2xx when the game server does not answer.
+1. ~~Test a race through the race tunnel over the deployed server.~~ Done, see Status.
+2. (Built, not yet deployed.) One `splitsecpclive-web` image for the web app and its migrations, replacing `-migrate`. Web-only changes must not rebuild the game server image; a migration must never lag behind the server. The deployment needs telling.
+3. Health checks that do not depend on each other. The game server checks itself: a `splitsecpclive health` command (exit status, for container probes; the image has no shell) and `GET /health` on the metrics HTTP listener (for an uptime monitor), both sending the game's opening packet to both server ports. `web/` has only its own `GET /up`, as in SledgeHammerTime. The deployment has to expose `/health` without making the metrics public, and should require several failures before restarting, which disrupts players.
 4. Both tunnels in their own process and image, so that server deploys do not interrupt races: running races carry on while the lobby server is down, tunnel state survives its restarts, `SIGTERM` waits for race traffic to stop (with a maximum), real client IPs are still needed. Tell the deployment before the first split deploy.
 5. OpenTelemetry traces (OTLP/HTTP, off unless an endpoint is set): one per game request with its database queries; no names, messages, addresses or keys.
 
