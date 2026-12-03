@@ -13,7 +13,7 @@ use laravel::{crypt, db};
 use sha2::{Digest, Sha256};
 use totp_rs::{Builder, Secret, Totp};
 
-use crate::http::handlers::dashboard;
+use crate::http::handlers::{dashboard, passkeys};
 use crate::models::User;
 
 /// A password was right, and a code is still owed.
@@ -202,9 +202,12 @@ pub async fn show(user: Authenticated<User>, session: Session) -> laravel::Resul
     let codes_left = settings.totp_recovery.split_whitespace().count();
     let recovery_codes: Option<String> = session.get("recovery_codes");
 
+    let passkeys = passkeys::listed(user.id as i64).await?;
+
     Ok(inertia::render(
         "Security",
         props! {
+            passkeys,
             enabled => settings.totp_enabled,
             setup,
             codesLeft => codes_left,

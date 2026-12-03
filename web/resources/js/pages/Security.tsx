@@ -3,12 +3,15 @@ import { ArrowLeft, ShieldCheck, ShieldOff, Smartphone } from 'lucide-react';
 import { Alert } from 'reactstrap';
 
 import Layout, { Field, Section, SubmitButton } from '../components/Layout';
+import Passkeys from '../components/Passkeys';
+import type { Passkey } from '../components/Passkeys';
 
 interface Props {
     enabled: boolean;
     setup: { secret: string; qr: string } | null;
     codesLeft: number;
     recoveryCodes: string | null;
+    passkeys: Passkey[];
 }
 
 function PasswordForm({ action, label, off }: { action: string; label: string; off?: boolean }) {
@@ -34,7 +37,7 @@ function PasswordForm({ action, label, off }: { action: string; label: string; o
     );
 }
 
-export default function Security({ enabled, setup, codesLeft, recoveryCodes }: Props) {
+export default function Security({ enabled, setup, codesLeft, recoveryCodes, passkeys }: Props) {
     return (
         <Layout title="Security">
             {recoveryCodes && (
@@ -102,6 +105,8 @@ export default function Security({ enabled, setup, codesLeft, recoveryCodes }: P
                     </>
                 )}
             </Section>
+
+            <Passkeys passkeys={passkeys} />
 
             <Link href="/dashboard" className="d-inline-flex align-items-center gap-2">
                 <ArrowLeft size={16} aria-hidden />

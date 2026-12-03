@@ -23,6 +23,12 @@ thiserror = "2"
 tokio = { version = "1", features = ["fs", "io-util", "macros"] }
 totp-rs = { version = "6", features = ["gen_secret", "otpauth", "qr"] }
 tracing = "0.1"
+uuid = "1"
+# Needs OpenSSL, so on Windows the web app is built in WSL.
+webauthn-rs = { version = "0.6", features = ["conditional-ui", "danger-allow-state-serialisation"] }
+
+[dev-dependencies]
+webauthn-authenticator-rs = { version = "0.6", features = ["softpasskey"] }
 
 # Line tables keep panic and backtrace locations while making builds faster and binaries smaller.
 [profile.dev]

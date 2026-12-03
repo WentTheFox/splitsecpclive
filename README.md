@@ -11,6 +11,10 @@ The website's public `/statistics` page shows players and lobbies at the moment 
 
 Website accounts can turn on two-factor sign-in with an authenticator app (`/security`), with recovery codes; it does not apply to signing in to the game. The authenticator secret is encrypted with `APP_KEY`, so changing that key breaks it.
 
+Passkeys, added on the same page, sign in to the website without a password (and without the authenticator code). They are bound to the host in `APP_URL`, so moving the site breaks them, and they need `SESSION_DRIVER=database`.
+
+The web app links OpenSSL, so build it on Linux (on Windows, in WSL) with the OpenSSL development package installed.
+
 ## How it works
 
 The game looks for its server at `splitsecpclive.quazal.net`, UDP port `31120`. That name currently resolves to `127.0.0.1` in public DNS, so the game talks to your own machine without being modified. You can answer it there with the server, or run the relay to forward the traffic to a server elsewhere:
