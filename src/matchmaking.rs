@@ -384,7 +384,14 @@ impl Matchmaking {
         known
     }
 
-    /// A block works both ways: neither meets the other.
+    /// Whether `pid` should be told that `other` does not exist: `other`
+    /// blocked them. Not if `pid` blocked `other` too, or they could never
+    /// lift their own block by name.
+    pub fn hidden_by(&self, pid: u32, other: u32) -> bool {
+        self.blocks.contains(&(other, pid)) && !self.blocks.contains(&(pid, other))
+    }
+
+    /// A block works both ways: no friends or invitations between them.
     fn blocked(&self, a: u32, b: u32) -> bool {
         self.blocks.contains(&(a, b)) || self.blocks.contains(&(b, a))
     }
@@ -483,7 +490,7 @@ impl Matchmaking {
     /// Adds a participant, telling the owner.
     fn join(&mut self, pid: u32, id: u32, message: &str) -> Result<(), u32> {
         let owner = self.gatherings.get(&id).ok_or(ERROR_INVALID_GID)?.owner;
-        if !self.same_pool(pid, owner) || self.blocked(pid, owner) {
+        if !self.same_pool(pid, owner) {
             return Err(ERROR_ACCESS_DENIED);
         }
         let gathering = self.gatherings.get_mut(&id).ok_or(ERROR_INVALID_GID)?;
@@ -618,8 +625,11 @@ impl Matchmaking {
                     return Some(Err(ERROR_INVALID_GID));
                 };
                 let allowed = gathering.owner == pid || gathering.participants.contains(&pid);
+                // False also tells that a block kept it from being sent.
+                let mut sent = allowed;
                 if allowed && message.len() <= 256 {
                     for guest in guests {
+                        sent &= !self.blocked(pid, guest);
                         self.invitations
                             .retain(|i| (i.gathering, i.guest) != (id, guest));
                         let online =
@@ -633,7 +643,7 @@ impl Matchmaking {
                         }
                     }
                 }
-                boolean(allowed)
+                boolean(sent)
             }
             // AcceptInvitation joins: the game sends no Participate after it.
             // DeclineInvitation only forgets the invitation.
@@ -716,7 +726,7 @@ impl Matchmaking {
                 let kind = reader.string()?;
                 let (offset, size) = (reader.u32()?, reader.u32()?);
                 self.list(offset, size, |g| {
-                    g.kind == kind && self.same_pool(pid, g.owner) && !self.blocked(pid, g.owner)
+                    g.kind == kind && self.same_pool(pid, g.owner)
                 })
             }
             // FindByDescription
@@ -724,9 +734,7 @@ impl Matchmaking {
                 let text = reader.string()?;
                 let (offset, size) = (reader.u32()?, reader.u32()?);
                 self.list(offset, size, |g| {
-                    g.description == text
-                        && self.same_pool(pid, g.owner)
-                        && !self.blocked(pid, g.owner)
+                    g.description == text && self.same_pool(pid, g.owner)
                 })
             }
             // FindBySingleID
@@ -778,7 +786,7 @@ mod tests {
     }
 
     #[test]
-    fn a_block_hides_both_players_from_each_other() {
+    fn a_block_stops_friends_and_invitations_only() {
         let register = crate::prudp::tests::hex(REGISTER);
         let mut lobby = Matchmaking::default();
         for pid in [1000, 1001] {
@@ -794,13 +802,12 @@ mod tests {
         assert_eq!(lobby.friends_of(1000, 1), nobody);
         assert_eq!(lobby.friends_of(1001, 1), nobody);
         assert_eq!(lobby.call(1001, 10, &[]).unwrap().unwrap(), nobody);
-        lobby.call(1000, 5, &invite.0).unwrap().unwrap();
+        assert_eq!(lobby.call(1000, 5, &invite.0), Some(Ok(vec![0])));
         assert_eq!(lobby.call(1001, 10, &[]).unwrap().unwrap(), nobody);
+        assert!(lobby.hidden_by(1000, 1001) && !lobby.hidden_by(1001, 1000));
         let join = Writer::default().bytes(&id).string("");
-        assert_eq!(
-            lobby.call(1001, 11, &join.0),
-            Some(Err(ERROR_ACCESS_DENIED))
-        );
+        // Public lobbies are not affected.
+        assert_eq!(lobby.call(1001, 11, &join.0), Some(Ok(vec![1])));
 
         // Only the player who blocked can lift it.
         lobby.set_block(1000, 1001, false);

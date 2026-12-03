@@ -1047,7 +1047,10 @@ impl Server {
             (Service::Secure, PROTOCOL_AUTHENTICATION, 4) => {
                 let name = parameters.string()?;
                 let found = self.config.accounts.by_name(&name).ok()?;
-                let found = found.map_or(0, |account| account.pid);
+                let mut found = found.map_or(0, |account| account.pid);
+                if pid.is_some_and(|pid| self.lobbies().hidden_by(pid, found)) {
+                    found = 0;
+                }
                 Some(request.success(&Writer::default().u32(found).0))
             }
             // GetStatus(PID), asked before adding a friend by name: an error
