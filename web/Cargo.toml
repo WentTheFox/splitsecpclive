@@ -12,6 +12,7 @@ name = "app"
 [dependencies]
 getrandom = "0.3"
 laravel-rust = { version = "0.1", features = ["database-postgres", "redis", "sqs"] }
+lettre = { version = "0.11", default-features = false, features = ["builder", "smtp-transport", "tokio1-rustls-tls"] }
 md-5 = "0.10"
 mimalloc = "0.1"
 serde = { version = "1", features = ["derive"] }
