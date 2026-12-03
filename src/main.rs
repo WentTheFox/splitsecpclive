@@ -8,6 +8,7 @@ mod limits;
 mod matchmaking;
 mod metrics;
 mod prudp;
+mod raceprotocol;
 mod racetunnel;
 mod relay;
 mod rmc;

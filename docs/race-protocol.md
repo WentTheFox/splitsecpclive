@@ -164,19 +164,28 @@ Not found yet: the power play meter, and lap and finish times. A complete race
 was searched for the times on its results screen, and no server call was seen in
 the 20 seconds after it.
 
-## Validating in the race tunnel
+## Watching in the race tunnel
 
-None of this is checked today: the race tunnel forwards race data as it is. Because
-it is not encrypted, it could be. Candidates, to be logged for a while before
-anything is dropped:
+The race tunnel forwards race data as it is. Because it is not encrypted,
+`src/raceprotocol.rs` also reads it, drops nothing, and counts:
 
-- a bad checksum, or a length that overruns the datagram or bundle;
-- a car update that is not 29 bytes;
-- an event whose body length does not match its size;
-- a steering byte that is not one of the 15 levels;
-- a power play with a car number above 7, or for a car the sender does not
-  simulate;
-- power plays more often than the game allows.
+- power plays, wrecks and takedowns, once each however often they are sent
+  (`splitsecpc_race_events_total`);
+- anomalies, also logged (`splitsecpc_race_anomalies_total`): a datagram that is
+  not PRUDP packets with good checksums, a bundle that overruns, an event whose
+  body length does not match, a car number above 7, or a steering byte that is
+  not one of the 15 levels.
+
+The eight captures this was written from, replayed through it, raise no
+anomaly. It has not run against a live game.
+
+Counts include AI cars and are only what the games claim. They are not kept per
+player: which car number is a person's has only been seen on the host.
+
+Anything dropped later should first have stayed quiet for many real races. Not
+checked yet: whether a sender claims another's car, and how often power plays
+can happen. Datagrams of 24 bytes starting `51 51` are also sent through the
+tunnel and are not decoded.
 
 ## Capturing
 

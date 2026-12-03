@@ -39,6 +39,11 @@ pub enum ParseError {
 }
 
 pub fn checksum(data: &[u8]) -> u8 {
+    checksum_with(CHECKSUM_KEY, data)
+}
+
+/// The same with another key: race traffic's is 0.
+pub fn checksum_with(key: u8, data: &[u8]) -> u8 {
     let (words, remainder) = data.as_chunks::<4>();
     let sum = words
         .iter()
@@ -46,7 +51,7 @@ pub fn checksum(data: &[u8]) -> u8 {
     remainder
         .iter()
         .chain(sum.to_le_bytes().iter())
-        .fold(CHECKSUM_KEY, |acc, &b| acc.wrapping_add(b))
+        .fold(key, |acc, &b| acc.wrapping_add(b))
 }
 
 impl Packet {

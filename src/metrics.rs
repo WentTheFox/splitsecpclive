@@ -73,6 +73,24 @@ const METRICS: &[Metric] = &[
         "Datagrams turned away. The patched-game tunnel counts only rate_limit.",
     ),
     metric(
+        "splitsecpc_race_events_total",
+        "counter",
+        &["event=\"power_play\"", "event=\"wreck\"", "event=\"takedown\""],
+        "What the games said happened in races carried by the race tunnel, AI cars included.",
+    ),
+    metric(
+        "splitsecpc_race_anomalies_total",
+        "counter",
+        &[
+            "kind=\"packet\"",
+            "kind=\"bundle\"",
+            "kind=\"event_length\"",
+            "kind=\"car_number\"",
+            "kind=\"steering\"",
+        ],
+        "Race traffic unlike any seen from a game. It is forwarded all the same.",
+    ),
+    metric(
         "splitsecpc_logins_total",
         "counter",
         &["result=\"ok\"", "result=\"unknown_name\"", "result=\"rate_limited\"", "result=\"error\""],

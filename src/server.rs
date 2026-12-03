@@ -1728,7 +1728,7 @@ mod tests {
         let friends = call(PROTOCOL_FRIENDS, 10, Writer::default().u8(1).u8(0));
         let denied = secure.call(peer(), Some(GUEST_PID), &friends).unwrap();
         assert_eq!(denied, friends.error(ERROR_ACCESS_DENIED));
-        let bad = secure.call(peer(), Some(GUEST_PID), &create("x")).unwrap();
+        let bad = secure.call(peer(), Some(GUEST_PID), &create("x.")).unwrap();
         assert_eq!(result(bad), ERROR_INVALID_USERNAME.to_le_bytes());
         // The test accounts accept no new names.
         let taken = secure

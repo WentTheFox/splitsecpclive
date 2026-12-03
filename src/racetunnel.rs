@@ -9,6 +9,8 @@
 //! address of their signed-in connection to the secure server, which took a
 //! ticket and a handshake to set up: only packets from it are taken, and only it
 //! is sent to.
+//!
+//! What passes is watched (`raceprotocol.rs`), and forwarded as it is.
 
 use std::collections::HashMap;
 use std::io;
@@ -20,6 +22,7 @@ use std::time::{Duration, Instant};
 use crate::is_transient;
 use crate::limits::Buckets;
 use crate::metrics;
+use crate::raceprotocol::{Anomaly, Event, Inspector};
 use crate::rmc::{Reader, Writer};
 
 /// Ports from the first one up. A full lobby of eight takes 56.
@@ -48,6 +51,42 @@ struct Table {
     ports: HashMap<(u32, u32), Port>,
     /// Where each player's connection to the secure server comes from.
     players: HashMap<u32, SocketAddr>,
+    inspector: Inspector,
+    anomalies: u64,
+}
+
+impl Table {
+    /// Counts what a datagram from `sender` holds. Nothing is held back.
+    fn watch(&mut self, sender: u32, datagram: &[u8], now: Instant) {
+        let found = self.inspector.inspect(sender, datagram, now);
+        for event in found.events {
+            let label = match event {
+                Event::PowerPlay { .. } => "event=\"power_play\"",
+                Event::Wreck { .. } => "event=\"wreck\"",
+                Event::Takedown { .. } => "event=\"takedown\"",
+            };
+            metrics::count("splitsecpc_race_events_total", label);
+            log_debug!("Race tunnel: PID {sender} reports {event:?}");
+        }
+        for anomaly in found.anomalies {
+            let label = match anomaly {
+                Anomaly::Packet => "kind=\"packet\"",
+                Anomaly::Bundle => "kind=\"bundle\"",
+                Anomaly::EventLength => "kind=\"event_length\"",
+                Anomaly::CarNumber => "kind=\"car_number\"",
+                Anomaly::Steering => "kind=\"steering\"",
+            };
+            metrics::count("splitsecpc_race_anomalies_total", label);
+            // Not every one, or a game that always does it would fill the log.
+            self.anomalies += 1;
+            if self.anomalies.is_power_of_two() || self.anomalies.is_multiple_of(1000) {
+                log_warn!(
+                    "Race tunnel: unexpected {anomaly:?} from PID {sender}, {} in all (forwarded)",
+                    self.anomalies
+                );
+            }
+        }
+    }
 }
 
 pub struct RaceTunnel {
@@ -233,6 +272,7 @@ fn forward(socket: UdpSocket, table: Arc<Mutex<Table>>, key: (u32, u32), number:
         port.seen = Some(from);
         port.packets += 1;
         let packets = port.packets;
+        table.watch(viewer, &buffer[..length], now);
         let fallback = table.players.get(&target).copied();
         let back = table.ports.get(&(target, viewer));
         let Some((back, destination)) = back.and_then(|b| Some((b, b.seen.or(fallback)?))) else {

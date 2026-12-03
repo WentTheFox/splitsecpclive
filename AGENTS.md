@@ -78,6 +78,7 @@ Agreed order:
  * `src/limits.rs`: rate limits
  * `src/tunnel.rs`: tunnel for patched games (`SPLITSECPC_TUNNEL=1`)
  * `src/racetunnel.rs`: tunnel for unpatched games
+ * `src/raceprotocol.rs`: reads what the race tunnel carries, to count events and note anomalies; it must never hold traffic back. Format in `docs/race-protocol.md`
  * `desktop/`: player-side tray app, its own workspace; shares `relay.rs`, `describe.rs`, `logging.rs`, `crypto.rs` and `prudp.rs` by path. Test it separately in that folder
  * `src/metrics.rs`: Prometheus metrics (`SPLITSECPC_METRICS`); label values must stay fixed strings, never anything about a player
  * `src/describe.rs`: plain words for packets, for the logs
