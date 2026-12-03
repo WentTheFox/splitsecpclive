@@ -15,7 +15,7 @@ Passkeys, added on the same page, sign in to the website without a password (and
 
 The web app links OpenSSL, so build it on Linux (on Windows, in WSL) with the OpenSSL development package installed.
 
-The landing page video is made from a race recording with `python3 -I web/scripts/landing_video.py RECORDING web/resources/video START-END...` (needs ffmpeg).
+The landing page video is made from a race recording with `python3 -I web/scripts/landing_video.py RECORDING web/resources/video STILLS START-END...` (needs ffmpeg).
 
 ## How it works
 
@@ -67,7 +67,9 @@ cargo run -- migrate
 
 In containers, `web/Dockerfile` builds one image for both: it serves the web app on port 8000 (health check at `/up`), and runs the migrations when given `migrate --force`. The root `Dockerfile` builds the game server.
 
-On the web app (`/register`), players can make a website account, create game accounts and get new game passwords, and link an account made from inside the game by entering its game password, or one made by [Back on Air](https://github.com/xenophobentx/back-on-air) with its key file and SteamID64 (the file is read in the browser only; linking Steam through its OpenID sign-in fills the ID in, and needs `APP_URL` to be the public address), and unblock players their game accounts blocked. Password reset emails need `MAIL_MAILER=smtp` with `MAIL_HOST`, `MAIL_PORT` and `MAIL_ENCRYPTION` (`starttls`, `tls` or `none`; no authentication), and a queue worker (`queue:work`). 2FA and passkeys are planned.
+With `BACK_ON_AIR_SERVER=host:port` set on the web app, linking by key file also takes a name: if no account here matches, that server is asked whether the name goes with the key file, and the name is then reserved for the player here. It is sent only the name. Tried against this project's server only; ask whoever runs the other server before pointing the web app at it.
+
+On the web app (`/register`), players can make a website account, create game accounts and get new game passwords, and link an account made from inside the game by entering its game password, or one made by [Back on Air](https://github.com/xenophobentx/back-on-air) with its key file and the Steam account linked by signing in with Steam (the file is read in the browser only; linking Steam through its OpenID sign-in fills the ID in, and needs `APP_URL` to be the public address), and unblock players their game accounts blocked. Password reset emails need `MAIL_MAILER=smtp` with `MAIL_HOST`, `MAIL_PORT` and `MAIL_ENCRYPTION` (`starttls`, `tls` or `none`; no authentication), and a queue worker (`queue:work`). 2FA and passkeys are planned.
 
 ```sh
 splitsecpclive account YourName

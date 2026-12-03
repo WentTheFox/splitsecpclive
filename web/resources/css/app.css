@@ -26,17 +26,57 @@
     max-width: 36rem;
 }
 
-.welcome-video {
+/* Dimmed as one, so that the still does not show through the video. */
+.welcome-backdrop {
+    /* Fixed to the window, so that opening a section does not move it. */
+    position: fixed;
+    inset: 0;
+    overflow: hidden;
+    opacity: 0.35;
+    pointer-events: none;
+}
+
+.welcome-backdrop > * {
     position: absolute;
     inset: 0;
     width: 100%;
     height: 100%;
     object-fit: cover;
-    opacity: 0.55;
+}
+
+/* A slow crossfade with no movement, so it runs with reduced motion too. */
+.welcome-backdrop > img {
+    opacity: 0;
+    /* Softer than the video's, as these are sharp to begin with. */
+    filter: blur(3px);
+    transform: scale(1.02);
+    animation: still-fade 32s linear infinite;
+}
+
+@keyframes still-fade {
+    0% {
+        opacity: 0;
+    }
+    6.25%,
+    25% {
+        opacity: 1;
+    }
+    31.25%,
+    100% {
+        opacity: 0;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .welcome-backdrop > video {
+        display: none;
+    }
+}
+
+.welcome-video {
     /* Hides the blocks of a 240p source on large screens; scaled so that no soft edge shows. */
     filter: blur(6px);
     transform: scale(1.03);
-    pointer-events: none;
 }
 
 /* Frosted glass over the video. */

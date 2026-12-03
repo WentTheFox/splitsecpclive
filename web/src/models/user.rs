@@ -13,6 +13,10 @@ pub struct User {
     /// Proven by signing in with Steam.
     #[serde(rename = "steamId")]
     pub steam_id: Option<String>,
+    #[serde(rename = "steamName")]
+    pub steam_name: Option<String>,
+    #[serde(rename = "steamAvatar")]
+    pub steam_avatar: Option<String>,
     pub email_verified_at: Option<Timestamp>,
     #[serde(skip)]
     pub password: PasswordHash,

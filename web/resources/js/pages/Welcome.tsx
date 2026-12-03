@@ -3,7 +3,10 @@ import { ChartColumn, CircleUser, CodeXml, LogIn, ShoppingCart, UserPlus } from 
 import { useEffect, useRef } from 'react';
 
 import connect from '../../content/connect.md';
-import poster from '../../video/race-poster.jpg';
+import still1 from '../../video/race-still-1.webp';
+import still2 from '../../video/race-still-2.webp';
+import still3 from '../../video/race-still-3.webp';
+import still4 from '../../video/race-still-4.webp';
 import mp4 from '../../video/race.mp4';
 import webm from '../../video/race.webm';
 import Credit from '../components/Credit';
@@ -103,19 +106,41 @@ function Connect() {
 }
 
 /** A silent loop of a race, still for people who ask for less motion. */
+// Eight seconds each; `still-fade` in app.css counts on there being four.
+const stills = [still1, still2, still3, still4];
+
 function Backdrop() {
     const video = useRef<HTMLVideoElement>(null);
 
     useEffect(() => {
-        if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-        // A refused autoplay leaves the poster, which is fine.
-        video.current?.play().catch(() => undefined);
+        const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
+        // Follows the setting while the page is open.
+        const follow = () => {
+            if (reduced.matches) {
+                // app.css hides it, so that the stills show.
+                video.current?.pause();
+            } else {
+                // A refused autoplay leaves the stills, which is fine.
+                video.current?.play().catch(() => undefined);
+            }
+        };
+        follow();
+        reduced.addEventListener('change', follow);
+
+        return () => reduced.removeEventListener('change', follow);
     }, []);
 
     return (
-        <video ref={video} className="welcome-video" poster={poster} muted loop playsInline preload="none" aria-hidden>
-            <source src={webm} type="video/webm" />
-            <source src={mp4} type="video/mp4" />
-        </video>
+        <div className="welcome-backdrop" aria-hidden>
+            {/* Show through until the video has a frame, and instead of it. */}
+            {stills.map((still, i) => (
+                // Begins two seconds in, with the first one fully shown.
+                <img key={still} src={still} alt="" style={{ animationDelay: `${i * 8 - 2}s` }} />
+            ))}
+            <video ref={video} className="welcome-video" muted loop playsInline preload="none">
+                <source src={webm} type="video/webm" />
+                <source src={mp4} type="video/mp4" />
+            </video>
+        </div>
     );
 }

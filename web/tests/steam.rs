@@ -15,8 +15,15 @@ async fn steam_id_of(user: &User) -> laravel::Result<Option<String>> {
 
 /// Starts linking and comes back as Steam would, returning what Steam was asked.
 async fn link(app: &Application, user: &User, verdict: &'static str) -> laravel::Result<()> {
-    let http = client::fake().with(
-        "steamcommunity.com/*",
+    let http = client::fake()
+        .with(
+            "steamcommunity.com/profiles/*",
+            client::response().body(
+                "<profile><steamID><![CDATA[Fox]]></steamID>                 <avatarMedium><![CDATA[https://avatars.steamstatic.com/a_medium.jpg]]></avatarMedium></profile>",
+            ),
+        )
+        .with(
+        "steamcommunity.com/openid/*",
         client::response().body(format!("ns:http://specs.openid.net/auth/2.0\n{verdict}\n")),
     );
     let start = app.get("/steam/redirect").acting_as(user).await;
@@ -52,7 +59,9 @@ async fn link(app: &Application, user: &User, verdict: &'static str) -> laravel:
         .acting_as(user)
         .await
         .assert_redirect_to("/dashboard");
-    http.assert_sent_count(1);
+    // The profile is read only once the link is made.
+    let linked = verdict == "is_valid:true" && steam_id_of(user).await?.is_some();
+    http.assert_sent_count(if linked { 2 } else { 1 });
     Ok(())
 }
 
@@ -65,6 +74,11 @@ async fn steam_is_linked_only_when_steam_confirms(app: Application) -> laravel::
 
     link(&app, &user, "is_valid:true").await?;
     assert_eq!(steam_id_of(&user).await?, Some(ID.to_string()));
+    let id = user.id as i64;
+    let name = db::query!("SELECT steam_name FROM users WHERE id = {id}")
+        .scalar::<String>()
+        .await?;
+    assert_eq!(name.as_deref(), Some("Fox"));
 
     let other = User::factory().create().await?;
     link(&app, &other, "is_valid:true").await?;

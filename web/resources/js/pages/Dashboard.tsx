@@ -21,12 +21,15 @@ interface Props {
     accounts: Account[];
     blocks: Block[];
     steamId: string | null;
+    steamName: string | null;
+    steamAvatar: string | null;
+    backOnAir: boolean;
 }
 
 const row = 'd-flex flex-wrap align-items-center justify-content-between gap-2';
 const iconButton = 'd-inline-flex align-items-center gap-2';
 
-export default function Dashboard({ accounts, blocks, steamId }: Props) {
+export default function Dashboard({ accounts, blocks, steamId, steamName, steamAvatar, backOnAir }: Props) {
     const { gamePassword } = usePage<{ gamePassword?: { account: string; password: string } | null }>().props;
 
     return (
@@ -112,7 +115,13 @@ export default function Dashboard({ accounts, blocks, steamId }: Props) {
             <Section title="Link a Back on Air account" icon={<KeyRound size={20} aria-hidden />}>
                 {steamId ? (
                     <div className={`${row} mb-3`}>
-                        <span>Steam linked: {steamId}</span>
+                        <a
+                            href={`https://steamcommunity.com/profiles/${steamId}`}
+                            className="d-inline-flex align-items-center gap-2"
+                        >
+                            {steamAvatar && <img src={steamAvatar} alt="" width={40} height={40} className="rounded" />}
+                            {steamName ?? `Steam ID ${steamId}`}
+                        </a>
                         <Link
                             href="/steam/unlink"
                             method="post"
@@ -130,7 +139,12 @@ export default function Dashboard({ accounts, blocks, steamId }: Props) {
                         Link your Steam account
                     </a>
                 )}
-                <ClaimByKeyFile key={steamId} steamId={steamId ?? ''} />
+                <ClaimByKeyFile
+                    key={steamId}
+                    steamId={steamId ?? ''}
+                    steamName={steamName ?? ''}
+                    backOnAir={backOnAir}
+                />
             </Section>
 
             <Section title="Blocked players" icon={<Ban size={20} aria-hidden />}>

@@ -38,3 +38,18 @@ export async function derive(keyFile: string, steamId: string): Promise<Derived>
         password: await pick('password', PASSWORD_ALPHABET, 24),
     };
 }
+
+/**
+ * The name the patch would make from a Steam name and a tag (`ss_online_base` in its src/online_text.h). Only a
+ * suggestion: accents are dropped, but not every letter the patch converts, and `online_name` replaces the Steam name.
+ */
+export function suggestName(steamName: string, tag: string): string {
+    const base = steamName
+        .normalize('NFKD')
+        .replaceAll(/[^A-Za-z0-9 _.-]/g, '')
+        .replace(/^[^A-Za-z0-9]+/, '')
+        .replaceAll(/ {2,}/g, ' ')
+        .slice(0, 12)
+        .trimEnd();
+    return `${base || 'Racer'}${tag}`;
+}

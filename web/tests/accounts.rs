@@ -173,3 +173,26 @@ async fn a_back_on_air_account_is_found_by_its_tag(app: Application) -> laravel:
 
     Ok(())
 }
+
+/// Needs a game server holding what `asks_a_running_server` in `src/back_on_air.rs`
+/// expects, named by `BACK_ON_AIR_SERVER`.
+#[laravel::test]
+#[ignore = "needs a running game server"]
+async fn a_back_on_air_account_elsewhere_can_be_reserved(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let password = "abcdefghijkmnpqrstuvwxyz";
+    let claim = async |name: &str, password: &str| {
+        app.post("/game-accounts/claim-key")
+            .acting_as(&user)
+            .form([("tag", "-ABC"), ("password", password), ("username", name)])
+            .await;
+        owner_of(name).await
+    };
+
+    assert_eq!(claim("Tester-ABC", "zzzzzzzzzzzzzzzzzzzzzzzz").await?, None);
+    // A name without the key file's tag is not even asked about.
+    assert_eq!(claim("Tester", password).await?, None);
+    assert_eq!(claim("Tester-ABC", password).await?, Some(user.id as i64));
+
+    Ok(())
+}

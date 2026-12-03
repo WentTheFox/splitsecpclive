@@ -18,6 +18,29 @@ const ANY_USER: &str = "http://specs.openid.net/auth/2.0/identifier_select";
 const CLAIMED: &str = "https://steamcommunity.com/openid/id/";
 const STATE: &str = "steam_state";
 
+/// The name and picture on the public profile, which needs no API key. Either
+/// may be missing; the link stands without them.
+async fn profile(steam_id: &str) -> (Option<String>, Option<String>) {
+    let url = format!("https://steamcommunity.com/profiles/{steam_id}?xml=1");
+    let Ok(response) = client::get(url).await else {
+        return (None, None);
+    };
+    let xml = response.text();
+    let element = |name: &str| {
+        let (_, rest) = xml.split_once(&format!("<{name}><![CDATA["))?;
+        let (value, _) = rest.split_once("]]>")?;
+        (!value.is_empty()).then(|| value.to_string())
+    };
+    let name = element("steamID").map(|name| name.chars().take(64).collect());
+    // Only a picture Steam itself serves is shown.
+    let avatar = element("avatarMedium").filter(|url| {
+        url.strip_prefix("https://")
+            .and_then(|rest| rest.split_once('/'))
+            .is_some_and(|(host, _)| host.ends_with(".steamstatic.com"))
+    });
+    (name, avatar)
+}
+
 /// What Steam sends back, with the "openid." prefixes.
 type Answer = BTreeMap<String, String>;
 
@@ -114,13 +137,17 @@ pub async fn callback(user: Authenticated<User>, session: Session, request: Requ
     if linked == 0 {
         return done("That Steam account is linked to another website account.");
     }
+    let (name, avatar) = profile(&steam_id).await;
+    db::query!("UPDATE users SET steam_name = {name}, steam_avatar = {avatar} WHERE id = {user_id}")
+        .update()
+        .await?;
 
     done("Steam is linked.")
 }
 
 pub async fn unlink(user: Authenticated<User>) -> laravel::Result<Redirect> {
     let user_id = user.id as i64;
-    db::query!("UPDATE users SET steam_id = NULL WHERE id = {user_id}")
+    db::query!("UPDATE users SET steam_id = NULL, steam_name = NULL, steam_avatar = NULL WHERE id = {user_id}")
         .update()
         .await?;
 

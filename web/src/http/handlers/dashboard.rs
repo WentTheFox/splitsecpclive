@@ -8,6 +8,7 @@ use laravel::prelude::*;
 use laravel::rate_limit::{self, Limit};
 use laravel::validation::{ValidRequest, invalid};
 
+use crate::back_on_air;
 use crate::game;
 use crate::models::User;
 
@@ -60,6 +61,9 @@ pub struct ClaimKey {
     tag: String,
     #[validate(required, max_length(24))]
     password: String,
+    /// The account name on Back on Air, asked about when none here matches.
+    #[validate(max_length(16))]
+    username: Option<String>,
 }
 
 #[laravel::input]
@@ -88,7 +92,14 @@ pub async fn show(user: Authenticated<User>) -> laravel::Result<Page> {
 
     Ok(inertia::render(
         "Dashboard",
-        props! { accounts, blocks, steamId => user.steam_id.clone() },
+        props! {
+            accounts,
+            blocks,
+            steamId => user.steam_id.clone(),
+            steamName => user.steam_name.clone(),
+            steamAvatar => user.steam_avatar.clone(),
+            backOnAir => back_on_air::server().is_some(),
+        },
     ))
 }
 
@@ -234,7 +245,62 @@ pub async fn claim_by_key(user: Authenticated<User>, claim: ValidRequest<ClaimKe
         }
     }
 
-    invalid!(tag => "No unclaimed game account belongs to that key file and SteamID.");
+    if let (Some(server), Some(username)) = (back_on_air::server(), claim.username.clone())
+        && !username.is_empty()
+    {
+        return reserve(user_id, &server, username, &claim.tag, claim.password.clone()).await;
+    }
+
+    invalid!(tag => "No unclaimed game account belongs to that key file and Steam account.");
+}
+
+/// Names Back on Air makes: its patch allows dots, which ours do not.
+fn their_name(name: &str, tag: &str) -> bool {
+    name.ends_with(tag) && game::valid_name(&name.replace('.', "x"))
+}
+
+/// Makes the account here that a player already has on the other server, with
+/// the name and password it has there, so that nobody else takes the name.
+async fn reserve(
+    user_id: i64,
+    server: &str,
+    username: String,
+    tag: &str,
+    password: String,
+) -> laravel::Result<Redirect> {
+    if !their_name(&username, tag) {
+        invalid!(tag => format!("The name must end in {tag}, as your key file's account does."));
+    }
+    let taken = db::query!("SELECT 1 FROM accounts WHERE lower(username) = lower({username})")
+        .scalar::<i32>()
+        .await?;
+    if taken.is_some() {
+        invalid!(tag => "That name is taken here.");
+    }
+
+    let (asked, name, secret) = (server.to_string(), username.clone(), password.clone());
+    match tokio::task::spawn_blocking(move || back_on_air::knows(&asked, &name, &secret)).await? {
+        Ok(true) => {}
+        Ok(false) => invalid!(tag => "Back on Air has no account of that name for that key file and Steam account."),
+        Err(error) => {
+            tracing::warn!("Asking Back on Air failed: {error}");
+            invalid!(tag => "Back on Air could not be reached. Please try again later.");
+        }
+    }
+
+    let pid = db::query!("SELECT nextval('account_pid')::integer")
+        .scalar::<i32>()
+        .await?
+        .expect("a sequence always has a next value");
+    let key = key_for(password, pid).await?;
+    db::query!(
+        "INSERT INTO accounts (pid, username, kerberos_key, user_id)
+         VALUES ({pid}, {username}, {key}, {user_id})"
+    )
+    .insert()
+    .await?;
+
+    Ok(redirect!(show).with("status", format!("{username} is now reserved and linked to you.")))
 }
 
 pub async fn reset_password(user: Authenticated<User>, Valid(form): Valid<Reset>) -> laravel::Result<Redirect> {
