@@ -6,6 +6,7 @@ mod crypto;
 mod describe;
 mod limits;
 mod matchmaking;
+mod metrics;
 mod prudp;
 mod racetunnel;
 mod relay;
@@ -30,6 +31,8 @@ Environment:
   SPLITSECPC_DATABASE  PostgreSQL connection string (default: local socket,
                        user and database splitsecpclive)
   SPLITSECPC_ADDRESS   address the game reaches the server at (default: 127.0.0.1)
+  SPLITSECPC_METRICS   host:port to serve Prometheus metrics on (default: off;
+                       keep it private)
   SPLITSECPC_LOG       error, warn, info or debug (default: warn; debug in
                        debug builds)";
 

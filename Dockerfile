@@ -6,7 +6,9 @@ FROM rust:1-trixie AS server-build
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY src src
-RUN cargo build --release --locked
+# Shown in the build_info metric.
+ARG SPLITSECPC_COMMIT=unknown
+RUN SPLITSECPC_COMMIT="$SPLITSECPC_COMMIT" cargo build --release --locked
 
 FROM rust:1-trixie AS migrate-build
 WORKDIR /src

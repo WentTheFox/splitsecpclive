@@ -3,6 +3,7 @@
 
 use std::sync::Mutex;
 
+use crate::metrics::Timer;
 use postgres::{Client, NoTls};
 
 use crate::crypto::{self, derive_key, principal_key};
@@ -187,6 +188,7 @@ const NAME_TAKEN: &str = "SELECT 1 FROM accounts WHERE lower(username) = lower($
 
 impl Accounts for Database {
     fn blocks(&self) -> Result<Vec<(u32, u32)>, String> {
+        let _timer = Timer::start("splitsecpc_database_query_seconds", "");
         let mut client = self.client.lock().map_err(|e| e.to_string())?;
         let rows = client
             .query("SELECT pid, blocked_pid FROM blocks", &[])
@@ -201,6 +203,7 @@ impl Accounts for Database {
     }
 
     fn set_block(&self, pid: u32, other: u32, blocked: bool) -> Result<(), String> {
+        let _timer = Timer::start("splitsecpc_database_query_seconds", "");
         let pid = i32::try_from(pid).map_err(|e| e.to_string())?;
         let other = i32::try_from(other).map_err(|e| e.to_string())?;
         let query = if blocked {
@@ -220,6 +223,7 @@ impl Accounts for Database {
     }
 
     fn create(&self, name: &str, hash: [u8; 16]) -> Result<bool, String> {
+        let _timer = Timer::start("splitsecpc_database_query_seconds", "");
         let error = |e: postgres::Error| e.to_string();
         let mut client = self.client.lock().map_err(|e| e.to_string())?;
         let mut transaction = client.transaction().map_err(error)?;
@@ -274,6 +278,7 @@ impl Accounts for Database {
     }
 
     fn set_hash(&self, pid: u32, hash: [u8; 16]) -> Result<bool, String> {
+        let _timer = Timer::start("splitsecpc_database_query_seconds", "");
         let key = principal_key(pid, hash);
         let pid = i32::try_from(pid).map_err(|e| e.to_string())?;
         let mut client = self.client.lock().map_err(|e| e.to_string())?;
@@ -287,6 +292,7 @@ impl Accounts for Database {
     }
 
     fn by_name(&self, name: &str) -> Result<Option<Account>, String> {
+        let _timer = Timer::start("splitsecpc_database_query_seconds", "");
         self.find(
             "SELECT pid, kerberos_key FROM accounts WHERE username = $1",
             &name,
@@ -294,6 +300,7 @@ impl Accounts for Database {
     }
 
     fn by_pid(&self, pid: u32) -> Result<Option<Account>, String> {
+        let _timer = Timer::start("splitsecpc_database_query_seconds", "");
         let Ok(pid) = i32::try_from(pid) else {
             return Ok(None);
         };

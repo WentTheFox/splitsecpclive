@@ -130,6 +130,10 @@ impl Tunnel {
         }
     }
 
+    pub fn registered(&self) -> usize {
+        self.registrations.len()
+    }
+
     fn sweep(&mut self, now: Instant) {
         if self
             .swept
@@ -264,6 +268,7 @@ impl Tunnel {
         if !self.packets.allow(&source, now)
             || !self.bytes.spend(&source, payload.len() as f64, now)
         {
+            crate::metrics::dropped("reason=\"rate_limit\"");
             return None;
         }
         let receiver = self.registrations.get(&to)?;

@@ -9,6 +9,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr};
 
+use crate::metrics;
 use crate::racetunnel::RaceTunnel;
 use crate::rmc::{Reader, Writer};
 use crate::tunnel::{virtual_address, VirtualAddress};
@@ -501,6 +502,14 @@ impl Matchmaking {
         for id in self.gatherings.keys().copied().collect::<Vec<_>>() {
             self.leave(pid, id);
         }
+    }
+
+    pub fn report_gauges(&self) {
+        let players = self.gatherings.values().map(|g| g.participants.len()).sum();
+        metrics::set("splitsecpc_lobbies", "", self.gatherings.len());
+        metrics::set("splitsecpc_lobby_players", "", players);
+        let ports = self.race_tunnel.as_ref().map_or(0, RaceTunnel::ports);
+        metrics::set("splitsecpc_race_tunnel_ports", "", ports);
     }
 
     /// Whether the player shares a gathering with somebody else.

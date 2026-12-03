@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 
 use crate::is_transient;
 use crate::limits::Buckets;
+use crate::metrics;
 use crate::rmc::{Reader, Writer};
 
 /// Ports from the first one up. A full lobby of eight takes 56.
@@ -67,6 +68,10 @@ impl RaceTunnel {
 
     pub fn ip(&self) -> Ipv4Addr {
         self.ip
+    }
+
+    pub fn ports(&self) -> usize {
+        self.table.lock().expect("tunnel lock").ports.len()
     }
 
     /// Where `pid` is signed in from. Without it they have no tunnel.
@@ -211,7 +216,9 @@ fn forward(socket: UdpSocket, table: Arc<Mutex<Table>>, key: (u32, u32), number:
             }
             Err(error) => return log_error!("Race tunnel: receiving failed: {error}"),
         };
+        metrics::received(metrics::RACE_TUNNEL, length);
         if table.players.get(&viewer).map(SocketAddr::ip) != Some(from.ip()) {
+            metrics::dropped("reason=\"unknown_source\"");
             continue;
         }
         let now = Instant::now();
@@ -219,6 +226,7 @@ fn forward(socket: UdpSocket, table: Arc<Mutex<Table>>, key: (u32, u32), number:
             return;
         };
         if !port.packet_limit.allow(&(), now) || !port.byte_limit.spend(&(), length as f64, now) {
+            metrics::dropped("reason=\"rate_limit\"");
             continue;
         }
         // Where their game sends from, which need not be the port the server sees.
@@ -226,13 +234,19 @@ fn forward(socket: UdpSocket, table: Arc<Mutex<Table>>, key: (u32, u32), number:
         port.packets += 1;
         let packets = port.packets;
         let fallback = table.players.get(&target).copied();
-        let Some(back) = table.ports.get(&(target, viewer)) else {
+        let back = table.ports.get(&(target, viewer));
+        let Some((back, destination)) = back.and_then(|b| Some((b, b.seen.or(fallback)?))) else {
+            metrics::dropped("reason=\"no_destination\"");
             continue;
         };
-        let Some(destination) = back.seen.or(fallback) else {
-            continue;
-        };
-        if let Err(error) = back.socket.send_to(&buffer[..length], destination) {
+        let result = back.socket.send_to(&buffer[..length], destination);
+        metrics::sent(metrics::RACE_TUNNEL, &result);
+        metrics::observe(
+            "splitsecpc_tunnel_forward_seconds",
+            metrics::RACE_TUNNEL,
+            now.elapsed(),
+        );
+        if let Err(error) = result {
             log_warn!("Race tunnel: sending to {destination} failed: {error}");
         }
         if packets.is_power_of_two() || packets % 1000 == 0 {

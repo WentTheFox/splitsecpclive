@@ -53,6 +53,7 @@ jobs:
         with:
           context: .
           target: server
+          build-args: SPLITSECPC_COMMIT=${{ github.sha }}
           platforms: linux/${{ matrix.arch }}
           push: true
           provenance: false

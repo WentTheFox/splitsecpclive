@@ -64,11 +64,13 @@ Open questions:
  * `src/tunnel.rs`: tunnel for patched games (`SPLITSECPC_TUNNEL=1`)
  * `src/racetunnel.rs`: tunnel for unpatched games
  * `desktop/`: player-side tray app, its own workspace; shares `relay.rs`, `describe.rs`, `logging.rs`, `crypto.rs` and `prudp.rs` by path. Test it separately in that folder
+ * `src/metrics.rs`: Prometheus metrics (`SPLITSECPC_METRICS`); label values must stay fixed strings, never anything about a player
  * `src/describe.rs`: plain words for packets, for the logs
  * `web/`: Laravel for Rust app, its own crate and binary, so deploying it never restarts the game server
 
 ## Conventions
 
+ * Commit messages follow Conventional Commits (checked by commitlint). release-please turns them into versions, `CHANGELOG.md` and releases with desktop builds (`.github/workflows/desktop.yml`); the version lives only in `desktop/`. Do not bump it by hand.
  * Log through `log_error!`, `log_warn!`, `log_info!` and `log_debug!` (`src/logging.rs`). `warn` is for anything we do not know exactly (unknown calls, messages, packets) and for refusals; `error` for failures; player activity is `info`, packet traffic `debug`.
  * Terms: "tunnel" is race traffic routed through the server; "relay" is everything else (the `relay` command, `src/relay.rs`). Back on Air's own names (`online_relay`, `relay.py`) stay as they are.
  * All database schema changes are Laravel migrations in `web/database/migrations`; the game server never creates tables.

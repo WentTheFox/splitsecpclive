@@ -16,6 +16,8 @@ use crate::crypto::{self, payload_cipher};
 use crate::describe;
 use crate::limits::Buckets;
 use crate::matchmaking::Matchmaking;
+use crate::metrics;
+use crate::prudp::ParseError;
 use crate::prudp::*;
 use crate::racetunnel::RaceTunnel;
 use crate::rmc::{Reader, Request, Writer};
@@ -70,6 +72,22 @@ const IDLE_DROP_AUTHENTICATION: Duration = Duration::from_secs(20);
 pub enum Service {
     Authentication,
     Secure,
+}
+
+impl Service {
+    fn path(self) -> &'static str {
+        match self {
+            Service::Authentication => metrics::AUTH,
+            Service::Secure => metrics::SECURE,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Service::Authentication => "service=\"auth\"",
+            Service::Secure => "service=\"secure\"",
+        }
+    }
 }
 
 pub struct Config {
@@ -260,6 +278,7 @@ impl Server {
         signature: [u8; 4],
     ) -> Vec<Vec<u8>> {
         if !self.limits.packets.allow(&peer.ip(), Instant::now()) {
+            metrics::dropped("reason=\"rate_limit\"");
             return Vec::new();
         }
         let key = (peer, packet.source);
@@ -271,22 +290,38 @@ impl Server {
                 (_, Some(connection)) => connection.signature,
                 (_, None) => {
                     log_warn!("DROP packet from {peer}, which is not connected");
+                    metrics::dropped("reason=\"unknown_source\"");
                     return Vec::new();
                 }
             };
             if packet.signature != expected {
                 log_warn!("DROP wrongly signed packet from {peer}");
+                metrics::dropped("reason=\"bad_signature\"");
                 return Vec::new();
             }
         }
+        let label = self.service.label();
         if let Some(connection) = self.connections.get_mut(&key) {
+            let pinged = connection.last_ping.filter(|_| {
+                packet.kind == TYPE_PING
+                    && packet.flags & FLAG_ACK != 0
+                    && packet.sequence == connection.ping_sequence
+            });
+            if let Some(sent) = pinged {
+                metrics::observe("splitsecpc_client_rtt_seconds", label, sent.elapsed());
+            }
             connection.last_seen = Instant::now();
             connection.last_ping = None;
         }
         if packet.flags & FLAG_ACK != 0 {
             if packet.kind == TYPE_DATA {
                 if let Some(connection) = self.connections.get_mut(&key) {
-                    connection.unacked.remove(&packet.sequence);
+                    // A resent one could be acknowledging either copy.
+                    let first = connection.unacked.remove(&packet.sequence);
+                    if let Some(first) = first.filter(|u| u.tries == 0) {
+                        let rtt = first.sent.elapsed();
+                        metrics::observe("splitsecpc_client_rtt_seconds", label, rtt);
+                    }
                 }
             }
             return Vec::new();
@@ -305,6 +340,7 @@ impl Server {
                 let reply = reply_to(packet, FLAG_ACK, connection.client_signature, Vec::new());
                 if packet.kind == TYPE_DISCONNECT {
                     log_info!("{:?}: {peer} disconnected", self.service);
+                    metrics::count("splitsecpc_connections_ended_total", "reason=\"closed\"");
                     self.drop_connection(key);
                 }
                 vec![reply.encode()]
@@ -313,6 +349,14 @@ impl Server {
                 log_warn!("TODO no reply for {packet:?}");
                 Vec::new()
             }
+        }
+    }
+
+    fn report_gauges(&self) {
+        let label = self.service.label();
+        metrics::set("splitsecpc_connections", label, self.connections.len());
+        if self.service == Service::Secure {
+            self.lobbies().report_gauges();
         }
     }
 
@@ -451,10 +495,12 @@ impl Server {
                 }
                 unacked.tries += 1;
                 unacked.sent = now;
+                metrics::count("splitsecpc_retransmits_total", self.service.label());
                 self.outbox.push((key.0, unacked.datagram.clone()));
             }
             if lost || idle > limit {
                 log_warn!("{:?}: {} timed out", self.service, key.0);
+                metrics::count("splitsecpc_connections_ended_total", "reason=\"timeout\"");
                 dead.push(key);
                 continue;
             }
@@ -501,6 +547,7 @@ impl Server {
                 || !self.limits.connects.allow(&ip, Instant::now())
             {
                 log_warn!("{:?}: refused CONNECT from {}", self.service, key.0);
+                metrics::dropped("reason=\"refused_connect\"");
                 return Vec::new();
             }
         }
@@ -526,6 +573,7 @@ impl Server {
         if self.service == Service::Secure {
             let Some((pid, response)) = self.check_ticket(payload) else {
                 log_warn!("Secure: rejected CONNECT from {}: {}", key.0, hex(payload));
+                metrics::dropped("reason=\"refused_connect\"");
                 return Vec::new();
             };
             log_info!("Secure: {} connected as PID {pid}", key.0);
@@ -539,12 +587,16 @@ impl Server {
                 .map(|(&other, _)| other)
                 .collect();
             for other in old {
+                metrics::count("splitsecpc_connections_ended_total", "reason=\"replaced\"");
                 self.drop_connection(other);
             }
         }
         // A game that was closed without leaving connects again from the same
         // port. Its old session is over, lobby and all.
         if !repeated {
+            if self.connections.contains_key(&key) {
+                metrics::count("splitsecpc_connections_ended_total", "reason=\"replaced\"");
+            }
             self.drop_connection(key);
         }
         self.connections.insert(key, connection);
@@ -696,6 +748,7 @@ impl Server {
                     log_debug!("{line}");
                 } else {
                     log_warn!("{line} -- unknown call, answered with an error");
+                    metrics::count("splitsecpc_unimplemented_calls_total", self.service.label());
                 }
             }
             // A request has the high bit of its protocol ID set; without it,
@@ -738,6 +791,7 @@ impl Server {
                     || !self.limits.names.allow(&by_name, now)
                 {
                     log_warn!("Login: too many attempts from {}", peer.ip());
+                    metrics::count("splitsecpc_logins_total", "result=\"rate_limited\"");
                     return Some(request.error(ERROR_ACCESS_DENIED));
                 }
                 let found = if name == GUEST_NAME && self.config.open_registration {
@@ -753,6 +807,7 @@ impl Server {
                     Ok(Some(account)) => account,
                     Ok(None) => {
                         log_info!("Login: no account named {name:?}");
+                        metrics::count("splitsecpc_logins_total", "result=\"unknown_name\"");
                         // A normal answer holding the error: only then does
                         // the game offer to create the account.
                         let data = Writer::default()
@@ -767,10 +822,12 @@ impl Server {
                     }
                     Err(error) => {
                         log_error!("Login: account lookup failed: {error}");
+                        metrics::count("splitsecpc_logins_total", "result=\"error\"");
                         return None;
                     }
                 };
                 log_info!("Login: {name:?} is PID {}", account.pid);
+                metrics::count("splitsecpc_logins_total", "result=\"ok\"");
                 self.lobbies().set_name(account.pid, name);
                 let ticket = self.ticket(account);
                 let url = format!(
@@ -887,11 +944,25 @@ impl Server {
                             match self.config.accounts.create(&name, hash) {
                                 Ok(true) => {
                                     log_info!("CreateAccount: {name:?}");
+                                    metrics::count(
+                                        "splitsecpc_account_creations_total",
+                                        "result=\"ok\"",
+                                    );
                                     RESULT_OK
                                 }
-                                Ok(false) => ERROR_USERNAME_EXISTS,
+                                Ok(false) => {
+                                    metrics::count(
+                                        "splitsecpc_account_creations_total",
+                                        "result=\"refused\"",
+                                    );
+                                    ERROR_USERNAME_EXISTS
+                                }
                                 Err(error) => {
                                     log_error!("CreateAccount failed: {error}");
+                                    metrics::count(
+                                        "splitsecpc_account_creations_total",
+                                        "result=\"error\"",
+                                    );
                                     return None;
                                 }
                             }
@@ -1053,8 +1124,12 @@ fn serve(socket: UdpSocket, mut server: Server, stop: &AtomicBool) -> io::Result
         }
         if ticked.elapsed() >= Duration::from_millis(500) {
             ticked = Instant::now();
-            for (peer, datagram) in server.tick(ticked) {
-                if let Err(error) = socket.send_to(&datagram, peer) {
+            let datagrams = server.tick(ticked);
+            server.report_gauges();
+            for (peer, datagram) in datagrams {
+                let result = socket.send_to(&datagram, peer);
+                metrics::sent(service.path(), &result);
+                if let Err(error) = result {
                     log_warn!("Send to {peer} failed: {error}");
                 }
             }
@@ -1073,6 +1148,8 @@ fn serve(socket: UdpSocket, mut server: Server, stop: &AtomicBool) -> io::Result
             Err(error) => return Err(error),
         };
         let data = &buffer[..length];
+        metrics::received(service.path(), length);
+        let _timer = metrics::Timer::start("splitsecpc_request_seconds", service.label());
         let at = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
@@ -1086,6 +1163,10 @@ fn serve(socket: UdpSocket, mut server: Server, stop: &AtomicBool) -> io::Result
             Ok(packet) => packet,
             Err(error) => {
                 log_warn!("DROP {error:?}");
+                metrics::dropped(match error {
+                    ParseError::BadChecksum { .. } => "reason=\"bad_checksum\"",
+                    ParseError::TooShort => "reason=\"malformed\"",
+                });
                 continue;
             }
         };
@@ -1099,7 +1180,9 @@ fn serve(socket: UdpSocket, mut server: Server, stop: &AtomicBool) -> io::Result
             .collect();
         outgoing.extend(server.take_outbox());
         for (peer, response) in outgoing {
-            match socket.send_to(&response, peer) {
+            let result = socket.send_to(&response, peer);
+            metrics::sent(service.path(), &result);
+            match result {
                 Ok(_) => log_debug!("SEND >>> {at:.1}s {service:?} {peer} {}", hex(&response)),
                 Err(error) => log_warn!("Send to {peer} failed: {error}"),
             }
@@ -1123,17 +1206,32 @@ fn serve_tunnel(
     tunnel.tunnel_only = tunnel_only;
     let mut buffer = [0; 2048];
     while !stop.load(Ordering::Relaxed) {
-        let (length, from) = match socket.recv_from(&mut buffer) {
+        let received = socket.recv_from(&mut buffer);
+        metrics::set(
+            "splitsecpc_patched_tunnel_registrations",
+            "",
+            tunnel.registered(),
+        );
+        let (length, from) = match received {
             Ok(received) => received,
             Err(error) if is_quiet(&error) => continue,
             Err(error) => return Err(error),
         };
+        metrics::received(metrics::PATCHED_TUNNEL, length);
+        let started = Instant::now();
         let reply = tunnel.datagram(&buffer[..length], from, Instant::now(), &|a, b| {
             let lobbies = config.matchmaking.lock().expect("matchmaking lock");
             lobbies.tunnel_pair(a, b)
         });
         if let Some((to, datagram)) = reply {
-            if let Err(error) = socket.send_to(&datagram, to) {
+            let result = socket.send_to(&datagram, to);
+            metrics::sent(metrics::PATCHED_TUNNEL, &result);
+            metrics::observe(
+                "splitsecpc_tunnel_forward_seconds",
+                metrics::PATCHED_TUNNEL,
+                started.elapsed(),
+            );
+            if let Err(error) = result {
                 log_warn!("Tunnel: sending to {to} failed: {error}");
             }
         }
@@ -1159,6 +1257,10 @@ pub fn run(listen: &str, database: &str, public_address: &str) -> io::Result<()>
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no port above 65535"))?,
     );
     let secure = UdpSocket::bind(address)?;
+    if let Ok(listen) = std::env::var("SPLITSECPC_METRICS") {
+        let address = metrics::serve(listen.as_str())?;
+        log_info!("Metrics on http://{address}/metrics");
+    }
     let mut matchmaking = Matchmaking::default();
     if let Ok(ip) = std::env::var("SPLITSECPC_RACE_TUNNEL") {
         let ip = ip.parse().map_err(|_| {

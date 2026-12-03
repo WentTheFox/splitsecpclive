@@ -17,6 +17,8 @@ Split/Second ──UDP──> relay (127.0.0.1:31120) ──UDP──> server (a
 
 ## Desktop app
 
+Download it from the [releases](https://github.com/WentTheFox/splitsecpclive/releases) (Windows `.exe`, or Linux `.tar.gz`); the builds are unsigned, so Windows may warn.
+
 `desktop/` is a tray app for players: it runs the relay to `splitsecpclive.went.tf`, so an unmodified game goes online there. Build it with `cargo build --release` in that folder. The first start copies it into your user folders, adds menu entries and starts it with your computer; the tray menu can switch that off and quit. `--stop` and `--uninstall` do what they say (for desktops without a tray). Another server can be set in its settings file (`~/.config/splitsecpclive/settings`, `%APPDATA%\splitsecpclive\settings` on Windows).
 
 It has been used with the game on Windows (in a virtual machine) and Linux to create an account, sign in and send an invitation. The Linux tray menu is untested.
@@ -63,6 +65,8 @@ This creates the account, or resets its password, and prints a new game password
 ## Running
 
 Release builds log warnings and errors only, which includes anything unrecognised; debug builds (`cargo run`) log everything. `SPLITSECPC_LOG=error|warn|info|debug` overrides either. `info` includes player names and IP addresses, `debug` every packet.
+
+Set `SPLITSECPC_METRICS` to a `host:port`, such as `127.0.0.1:9464`, to serve Prometheus metrics at `/metrics`. There is no authentication, so keep that port private. The series are described in their `HELP` lines and say nothing about individual players. No latency is measured between two games: through the tunnel it is roughly the sum of each game's round trip to the server (`splitsecpc_client_rtt_seconds`, which only covers the secure connection and login traffic, not the tunnel itself).
 
 **Terms:** a *tunnel* carries race traffic (game to game) through the server. The *relay* (`splitsecpclive relay`) forwards everything else, the game's traffic with the server.
 
