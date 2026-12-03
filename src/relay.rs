@@ -13,10 +13,16 @@ use crate::is_transient;
 /// A client that hears nothing from either side for this long is forgotten.
 const IDLE_TIMEOUT: Duration = Duration::from_secs(120);
 
+/// A client sending this long without a reply gets a new socket: ours is tied
+/// to the address this machine had when it was opened. The game pings every 10 s.
+const UNANSWERED: Duration = Duration::from_secs(15);
+
 struct Session {
     upstream: Arc<UdpSocket>,
     last_sent: Arc<std::sync::Mutex<Instant>>,
     replies: JoinHandle<()>,
+    /// Since when something sent has had no reply.
+    waiting: Arc<std::sync::Mutex<Option<Instant>>>,
 }
 
 pub fn run(listen: &str, remote: &str) -> io::Result<()> {
@@ -61,7 +67,10 @@ fn forward(local: UdpSocket, remote: SocketAddr) -> io::Result<()> {
             Err(error) if is_transient(&error) => continue,
             Err(error) => return Err(error),
         };
-        sessions.retain(|_, session| !session.replies.is_finished());
+        sessions.retain(|_, session| {
+            let waiting = *session.waiting.lock().unwrap();
+            !session.replies.is_finished() && waiting.is_none_or(|at| at.elapsed() < UNANSWERED)
+        });
         let session = match sessions.entry(client) {
             std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
             std::collections::hash_map::Entry::Vacant(entry) => {
@@ -71,8 +80,15 @@ fn forward(local: UdpSocket, remote: SocketAddr) -> io::Result<()> {
         };
         report("Game", &buffer[..length]);
         *session.last_sent.lock().unwrap() = Instant::now();
+        session
+            .waiting
+            .lock()
+            .unwrap()
+            .get_or_insert_with(Instant::now);
         if let Err(error) = session.upstream.send(&buffer[..length]) {
             log_warn!("Send to {remote} failed: {error}");
+            // The network may have changed: the next packet gets a new socket.
+            sessions.remove(&client);
         }
     }
 }
@@ -89,12 +105,15 @@ fn open(local: Arc<UdpSocket>, client: SocketAddr, remote: SocketAddr) -> io::Re
     let upstream = Arc::new(upstream);
     let last_sent = Arc::new(std::sync::Mutex::new(Instant::now()));
 
+    let waiting = Arc::new(std::sync::Mutex::new(None));
+    let answered = Arc::clone(&waiting);
     let (receiver, sent) = (Arc::clone(&upstream), Arc::clone(&last_sent));
     let replies = thread::spawn(move || {
         let mut buffer = [0; 65535];
         loop {
             match receiver.recv(&mut buffer) {
                 Ok(length) => {
+                    *answered.lock().unwrap() = None;
                     report("Server", &buffer[..length]);
                     if let Err(error) = local.send_to(&buffer[..length], client) {
                         log_warn!("Send to {client} failed: {error}");
@@ -125,6 +144,7 @@ fn open(local: Arc<UdpSocket>, client: SocketAddr, remote: SocketAddr) -> io::Re
         upstream,
         last_sent,
         replies,
+        waiting,
     })
 }
 

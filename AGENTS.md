@@ -32,6 +32,8 @@ Verified against the deployed server (`splitsecpclive.went.tf`, given to games b
 
 Verified over the deployed server with two unmodified games (desktop app on each, 2026-12-03): invite, join and complete races through the race tunnel. A packet capture on one machine during a race showed no packets to or from the other, only to the server, at about 6 to 7 datagrams a second each way (about 105 bytes each). Both machines were behind the same home router for that capture. A complete race between different networks also worked, with one machine on a phone hotspot, its traffic going through the race tunnel (server log).
 
+A game whose address changes while signed in froze (verified: Wi-Fi to hotspot; its packets from the new address were ignored). The secure server now moves the connection to the new address if the signature matches, and the relay opens a new socket when unanswered for 15 s. Neither has been tried with the game.
+
 Restart limit: a game that was polling (friends screen) while the server was down for a few seconds stayed on "please wait" afterwards, sending only pings. Stop and start in one step, with games off the online screens.
 
 Goal: tunnel all race traffic through the server, without peer to peer. For patched games, `SPLITSECPC_TUNNEL_ONLY=1` withholds PEERINFO so they stay on the tunnel (not verified live). Unpatched games have `racetunnel.rs` (hardened: only signed-in addresses; not tried with the game since).

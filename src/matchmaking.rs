@@ -286,6 +286,33 @@ impl Matchmaking {
         }
     }
 
+    /// A signed-in player now connects from another address.
+    pub fn moved(&mut self, pid: u32, old: SocketAddr, new: SocketAddr) {
+        let (ip, port) = (old.ip().to_string(), old.port().to_string());
+        if let Some(urls) = self.stations.get_mut(&pid) {
+            // The address we saw is one of those others are given.
+            for url in urls {
+                if endpoint(url) == Some((ip.as_str(), port.as_str())) {
+                    *url = url
+                        .replacen(
+                            &format!("address={ip};"),
+                            &format!("address={};", new.ip()),
+                            1,
+                        )
+                        .replacen(
+                            &format!("port={port};"),
+                            &format!("port={};", new.port()),
+                            1,
+                        );
+                }
+            }
+        }
+        if let Some(tunnelled) = self.tunnelled.get_mut(&pid) {
+            tunnelled.1 = new.ip();
+        }
+        self.signed_in_from(pid, new);
+    }
+
     /// Remembers where a player can be reached, from `Register`.
     pub fn register_stations(&mut self, pid: u32, urls: Vec<String>) {
         self.stations.insert(pid, urls);
@@ -737,6 +764,18 @@ mod tests {
 
     /// The game's own RegisterGathering parameters.
     const REGISTER: &str = "0f0041545647616d6553657373696f6e00590000005500000000000000000000000000000002000800010000000000000000000000000000000b0057656e74546865466f780001000000000000000000000000000000000000000000000001000000000000000000000000000000";
+
+    #[test]
+    fn a_move_updates_the_address_others_are_given() {
+        let mut lobby = Matchmaking::default();
+        let own = "prudp:/address=10.0.0.5;port=9103;sid=15".to_string();
+        let seen = "prudp:/address=203.0.113.1;port=9103;sid=15;type=3".to_string();
+        lobby.register_stations(1000, vec![own.clone(), seen]);
+        let old = "203.0.113.1:9103".parse().unwrap();
+        lobby.moved(1000, old, "198.51.100.4:5000".parse().unwrap());
+        let moved = "prudp:/address=198.51.100.4;port=5000;sid=15;type=3".to_string();
+        assert_eq!(lobby.stations[&1000], [own, moved]);
+    }
 
     #[test]
     fn a_block_hides_both_players_from_each_other() {

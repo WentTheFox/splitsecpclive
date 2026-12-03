@@ -298,6 +298,9 @@ impl Server {
             return Vec::new();
         }
         let key = (peer, packet.source);
+        if !matches!(packet.kind, TYPE_SYN | TYPE_CONNECT) && !self.connections.contains_key(&key) {
+            self.follow(key, packet);
+        }
         // Everything after the SYN is signed, which is all that stands between
         // this protocol and forged packets.
         if packet.kind != TYPE_SYN {
@@ -366,6 +369,36 @@ impl Server {
                 Vec::new()
             }
         }
+    }
+
+    /// A player whose address changed (another network, a router that forgot
+    /// them) goes on using their connection from the new one, and freezes if
+    /// ignored. Only the connection's own signature moves it; whoever can read
+    /// their traffic could learn that and take the connection over.
+    fn follow(&mut self, key: (SocketAddr, u8), packet: &Packet) {
+        if self.service != Service::Secure {
+            return;
+        }
+        let mut same = self.connections.iter().filter(|&(&(_, port), c)| {
+            port == key.1
+                && c.session == packet.session
+                && c.signature == packet.signature
+                && c.pid.is_some_and(|pid| pid != GUEST_PID)
+        });
+        // Were there two, there would be no telling which this is.
+        let (Some((&old, connection)), None) = (same.next(), same.next()) else {
+            return;
+        };
+        let pid = connection.pid.expect("filtered on it");
+        let connection = self.connections.remove(&old).expect("just found");
+        self.connections.insert(key, connection);
+        log_info!(
+            "Secure: PID {pid} moved from {} to {}",
+            who(old.0),
+            who(key.0)
+        );
+        metrics::count("splitsecpc_connections_moved_total", "");
+        self.lobbies().moved(pid, old.0, key.0);
     }
 
     fn report_gauges(&self) {
@@ -1464,6 +1497,33 @@ mod tests {
         assert_eq!(body.u8(), Some(1), "error response");
         body.bytes(8).unwrap();
         body.0.to_vec()
+    }
+
+    #[test]
+    fn a_connection_follows_its_player_to_a_new_address() {
+        let mut server = Server::new(Service::Authentication, config());
+        let signed = |kind, signature| Packet {
+            signature,
+            ..packet(kind, 2, Vec::new())
+        };
+        let connect = Packet {
+            body: vec![9; 4],
+            ..signed(TYPE_CONNECT, [5; 4])
+        };
+        server.handle(peer(), &connect, [5; 4]);
+        server.service = Service::Secure;
+        server.connections.values_mut().next().unwrap().pid = Some(1000);
+        // CONNECT to the secure server needs a ticket, so it was set up above.
+        let new: SocketAddr = "198.51.100.4:50000".parse().unwrap();
+        let forged = server.handle(new, &signed(TYPE_PING, [6; 4]), [0; 4]);
+        assert!(forged.is_empty());
+        assert!(server.connections.contains_key(&(peer(), 0x3f)));
+        let replies = server.handle(new, &signed(TYPE_PING, [5; 4]), [0; 4]);
+        assert_eq!(replies.len(), 1);
+        assert_eq!(
+            server.connections.keys().collect::<Vec<_>>(),
+            [&(new, 0x3f)]
+        );
     }
 
     #[test]

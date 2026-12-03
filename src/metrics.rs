@@ -90,6 +90,7 @@ const METRICS: &[Metric] = &[
         &["reason=\"closed\"", "reason=\"timeout\"", "reason=\"replaced\""],
         "Connections ended.",
     ),
+    metric("splitsecpc_connections_moved_total", "counter", &[""], "Connections that followed a player to a new address."),
     metric("splitsecpc_retransmits_total", "counter", SERVICES, "Datagrams sent again for want of an acknowledgement."),
     metric("splitsecpc_unimplemented_calls_total", "counter", SERVICES, "Calls answered with an error because they are not known."),
     metric(
