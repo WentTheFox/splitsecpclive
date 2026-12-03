@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.3.0](https://github.com/WentTheFox/splitsecpclive/compare/v0.2.0...v0.3.0) (2026-12-03)
+
+
+### Features
+
+* count race events and note unusual traffic in the race tunnel ([d9a7156](https://github.com/WentTheFox/splitsecpclive/commit/d9a715625c1b24604d611ff09453ca0128fd3569))
+* optionally list chosen hosts' private lobbies as public ([d7e01dc](https://github.com/WentTheFox/splitsecpclive/commit/d7e01dc2a6100fe835579c747d96eb70b6eb000a))
+
+
+### Reverts
+
+* stop listing private lobbies as public ([aa1c3a4](https://github.com/WentTheFox/splitsecpclive/commit/aa1c3a417a931cc3b10872fabe73131872d506a8))
+
 ## [0.2.0](https://github.com/WentTheFox/splitsecpclive/compare/v0.1.0...v0.2.0) (2026-12-03)
 
 
