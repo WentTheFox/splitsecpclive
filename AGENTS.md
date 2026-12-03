@@ -22,9 +22,13 @@ Verified with Back on Air on both machines at its default settings (its default 
 
 Ported but not tried: `ChangePassword`, the automatic account rename, and the rate limits under load. Not ported: their statistics page and GeoIP (belongs in `web/`). They have no in-game leaderboards.
 
-Selecting a player on the friends screen calls `0x0a/4` with their name (answered with their PID; verified: the options screen opens). Its only option, "Add to friends", calls `0x14/1` (PID, details, message), assumed `AddFriend`. Leave it unhandled: the error returns the player to the lobby, while a success reply (one `true` byte) froze the game. The game has a `TEXT_REMOVE_FRIEND` option that has not been made to appear: relationship values 0 to 3 in the friends list all showed "Add to friends". Idea: everyone is a friend by default (a server setting), with blocking managed in `web/`.
+Everybody signed in is a friend unless blocked (`blocks` table). The online friends list has Add and Remove: Remove sends `0x14/7` with a PID (verified) and blocks; Add asks for a name, then calls `0x0a/4` and `0x19/18` (`GetStatus`, verified to be needed: an error shows "player is offline"); then `0x14/1` (PID), which unblocks (verified), and asks to invite that player (`0x15/5`). `0x14/2` (name) also unblocks, assumed and never seen. A block hides both players from each other's friends, invitations and lobby searches, and refuses joins. These are answered with an error on purpose: harmless to the game, while a success reply to `0x14/1` froze it. Selecting a player calls `0x0a/4` with their name (answered with their PID); that screen only offers "Add to friends".
 
 Any unhandled call is answered with an error, since an unanswered one freezes the game. A game connecting again from the same port ends its old session (not verified live).
+
+Known: a crashed or force-closed game stays in a shared lobby until `IDLE_DROP_IN_GAME` (20 minutes of silence) or until it signs in again from the same port. Idle games ping about every 10 s; the longest silence in this project's logs was 49 s, while Back on Air saw a live racing game silent for 75 s.
+
+Restart limit: a game that was polling (friends screen) while the server was down for a few seconds stayed on "please wait" afterwards, sending only pings. Stop and start in one step, with games off the online screens.
 
 Ideas: 2-player public races with a server-side mock player that quits at race start. It would have to speak the undecoded peer-to-peer protocol; logging relayed lobby traffic is the way in.
 

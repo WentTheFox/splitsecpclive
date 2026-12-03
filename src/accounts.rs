@@ -52,6 +52,15 @@ pub trait Accounts: Send + Sync {
     fn set_hash(&self, _pid: u32, _hash: [u8; 16]) -> Result<bool, String> {
         Ok(false)
     }
+
+    /// Every block, as (who blocked, whom).
+    fn blocks(&self) -> Result<Vec<(u32, u32)>, String> {
+        Ok(Vec::new())
+    }
+
+    fn set_block(&self, _pid: u32, _other: u32, _blocked: bool) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 /// The names the game may create accounts under: 3 to 16 of a safe subset.
@@ -177,6 +186,39 @@ impl Database {
 const NAME_TAKEN: &str = "SELECT 1 FROM accounts WHERE lower(username) = lower($1) AND pid <> $2";
 
 impl Accounts for Database {
+    fn blocks(&self) -> Result<Vec<(u32, u32)>, String> {
+        let mut client = self.client.lock().map_err(|e| e.to_string())?;
+        let rows = client
+            .query("SELECT pid, blocked_pid FROM blocks", &[])
+            .map_err(|e| e.to_string())?;
+        Ok(rows
+            .iter()
+            .map(|row| {
+                let (pid, other): (i32, i32) = (row.get(0), row.get(1));
+                (pid.unsigned_abs(), other.unsigned_abs())
+            })
+            .collect())
+    }
+
+    fn set_block(&self, pid: u32, other: u32, blocked: bool) -> Result<(), String> {
+        let pid = i32::try_from(pid).map_err(|e| e.to_string())?;
+        let other = i32::try_from(other).map_err(|e| e.to_string())?;
+        let query = if blocked {
+            "INSERT INTO blocks (pid, blocked_pid) VALUES ($1, $2) ON CONFLICT DO NOTHING"
+        } else {
+            "DELETE FROM blocks WHERE pid = $1 AND blocked_pid = $2"
+        };
+        let mut client = self.client.lock().map_err(|e| e.to_string())?;
+        // The database may have been restarted since.
+        if client.is_closed() {
+            *client = Client::connect(&self.url, NoTls).map_err(|e| e.to_string())?;
+        }
+        client
+            .execute(query, &[&pid, &other])
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+
     fn create(&self, name: &str, hash: [u8; 16]) -> Result<bool, String> {
         let error = |e: postgres::Error| e.to_string();
         let mut client = self.client.lock().map_err(|e| e.to_string())?;
@@ -291,6 +333,21 @@ mod tests {
         let key = database.by_pid(account.pid).unwrap().unwrap().key;
         assert_eq!(key, principal_key(account.pid, [3; 16]));
         clean();
+    }
+
+    #[test]
+    #[ignore]
+    fn blocks_are_stored_once_and_removed() {
+        let database = Database::connect(DEFAULT_DATABASE).unwrap();
+        // Player IDs no account has.
+        let pair = (2_000_000_001, 2_000_000_002);
+        for _ in 0..2 {
+            database.set_block(pair.0, pair.1, true).unwrap();
+        }
+        let stored = database.blocks().unwrap();
+        assert_eq!(stored.iter().filter(|&&b| b == pair).count(), 1);
+        database.set_block(pair.0, pair.1, false).unwrap();
+        assert!(!database.blocks().unwrap().contains(&pair));
     }
 
     #[test]

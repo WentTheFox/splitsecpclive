@@ -908,6 +908,44 @@ impl Server {
                 let found = found.map_or(0, |account| account.pid);
                 Some(request.success(&Writer::default().u32(found).0))
             }
+            // GetStatus(PID), asked before adding a friend by name: an error
+            // reads as "player is offline". The name and layout are Quazal's,
+            // the wording is assumed.
+            (Service::Secure, PROTOCOL_ACCOUNTS, 18) => {
+                let other = parameters.u32()?;
+                let online = self.lobbies().stations_of(other).is_some();
+                let status = if online { "Online" } else { "Offline" };
+                Some(request.success(&Writer::default().string(status).0))
+            }
+            // Everybody is a friend unless removed, which blocks. From the
+            // friends list: ClearRelationship(PID) removes (seen from the
+            // game), AddFriend(PID, ..) and AddFriendByName(name, ..) bring
+            // back (the latter assumed).
+            (Service::Secure, PROTOCOL_FRIENDS, method @ (1 | 2 | 7)) => {
+                let pid = pid?;
+                let other = if method == 2 {
+                    let name = parameters.string()?;
+                    let found = self.config.accounts.by_name(&name).ok()?;
+                    found.map(|account| account.pid)
+                } else {
+                    let other = parameters.u32()?;
+                    let found = self.config.accounts.by_pid(other).ok()?;
+                    found.map(|account| account.pid)
+                };
+                if let Some(other) = other.filter(|&other| other != pid) {
+                    let blocked = method == 7;
+                    if let Err(error) = self.config.accounts.set_block(pid, other, blocked) {
+                        eprintln!("Friends: storing the block failed: {error}");
+                    } else {
+                        let verb = if blocked { "blocked" } else { "unblocked" };
+                        println!("Friends: PID {pid} {verb} PID {other}");
+                        self.lobbies().set_block(pid, other, blocked);
+                    }
+                }
+                // Answered with an error although it worked: the game takes that
+                // in its stride, while a success reply to AddFriend froze it.
+                Some(request.error(ERROR_NOT_IMPLEMENTED))
+            }
             // AcceptFriendship: the method number is inferred from the older
             // Quazal numbering, where the detailed list is 10 as here.
             (Service::Secure, PROTOCOL_FRIENDS, 3) => {
@@ -1117,6 +1155,11 @@ pub fn run(listen: &str, database: &str, public_address: &str) -> io::Result<()>
         println!("Race relay (experimental) on {ip}, from port {RACE_RELAY_PORT}");
         matchmaking.relay = Some(RaceRelay::new(ip, RACE_RELAY_PORT));
     }
+    matchmaking.blocks = accounts
+        .blocks()
+        .map_err(io::Error::other)?
+        .into_iter()
+        .collect();
     let saved = accounts.take_state().map_err(io::Error::other)?;
     // The ticket key stays the same, so that tickets survive a restart too.
     let saved = saved.as_deref().and_then(SavedState::read);

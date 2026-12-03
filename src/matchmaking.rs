@@ -156,6 +156,8 @@ pub struct Matchmaking {
     pub relay: Option<RaceRelay>,
     /// Who accepted whom, stored both ways.
     friendships: HashSet<(u32, u32)>,
+    /// (who blocked, whom), as kept in the database. Everybody else is a friend.
+    pub blocks: HashSet<(u32, u32)>,
     notices: Vec<Notice>,
     gatherings: BTreeMap<u32, Gathering>,
     last_id: u32,
@@ -358,7 +360,26 @@ impl Matchmaking {
         known
     }
 
-    /// The friends list: for now everybody else who is signed in. Asked for
+    /// A block works both ways: neither meets the other.
+    fn blocked(&self, a: u32, b: u32) -> bool {
+        self.blocks.contains(&(a, b)) || self.blocks.contains(&(b, a))
+    }
+
+    /// Records or lifts a player's own block, dropping invitations between them.
+    pub fn set_block(&mut self, pid: u32, other: u32, blocked: bool) {
+        if !blocked {
+            self.blocks.remove(&(pid, other));
+            return;
+        }
+        self.blocks.insert((pid, other));
+        let owner = |id| self.gatherings.get(&id).map(|g| g.owner);
+        self.invitations.retain(|i| {
+            let from = owner(i.gathering);
+            !(i.guest == pid && from == Some(other) || i.guest == other && from == Some(pid))
+        });
+    }
+
+    /// The friends list: everybody else who is signed in and not blocked. Asked for
     /// pending requests (type 2), those already accepted are left out, as the
     /// game accepts whatever it is given there. The layout
     /// (PID, name, relationship, details, status) is that of
@@ -368,7 +389,9 @@ impl Matchmaking {
             .stations
             .keys()
             .filter(|&&other| {
-                other != pid && (relationship != 2 || !self.friendships.contains(&(pid, other)))
+                other != pid
+                    && !self.blocked(pid, other)
+                    && (relationship != 2 || !self.friendships.contains(&(pid, other)))
             })
             .filter_map(|&other| Some((other, self.names.get(&other)?)))
             .collect();
@@ -436,7 +459,7 @@ impl Matchmaking {
     /// Adds a participant, telling the owner.
     fn join(&mut self, pid: u32, id: u32, message: &str) -> Result<(), u32> {
         let owner = self.gatherings.get(&id).ok_or(ERROR_INVALID_GID)?.owner;
-        if !self.same_pool(pid, owner) {
+        if !self.same_pool(pid, owner) || self.blocked(pid, owner) {
             return Err(ERROR_ACCESS_DENIED);
         }
         let gathering = self.gatherings.get_mut(&id).ok_or(ERROR_INVALID_GID)?;
@@ -564,7 +587,8 @@ impl Matchmaking {
                     for guest in guests {
                         self.invitations
                             .retain(|i| (i.gathering, i.guest) != (id, guest));
-                        let online = self.stations.contains_key(&guest);
+                        let online =
+                            self.stations.contains_key(&guest) && !self.blocked(pid, guest);
                         if online && self.invitations.len() < MAX_INVITATIONS {
                             self.invitations.push(Invitation {
                                 gathering: id,
@@ -657,7 +681,7 @@ impl Matchmaking {
                 let kind = reader.string()?;
                 let (offset, size) = (reader.u32()?, reader.u32()?);
                 self.list(offset, size, |g| {
-                    g.kind == kind && self.same_pool(pid, g.owner)
+                    g.kind == kind && self.same_pool(pid, g.owner) && !self.blocked(pid, g.owner)
                 })
             }
             // FindByDescription
@@ -665,7 +689,9 @@ impl Matchmaking {
                 let text = reader.string()?;
                 let (offset, size) = (reader.u32()?, reader.u32()?);
                 self.list(offset, size, |g| {
-                    g.description == text && self.same_pool(pid, g.owner)
+                    g.description == text
+                        && self.same_pool(pid, g.owner)
+                        && !self.blocked(pid, g.owner)
                 })
             }
             // FindBySingleID
@@ -703,6 +729,39 @@ mod tests {
 
     /// The game's own RegisterGathering parameters.
     const REGISTER: &str = "0f0041545647616d6553657373696f6e00590000005500000000000000000000000000000002000800010000000000000000000000000000000b0057656e74546865466f780001000000000000000000000000000000000000000000000001000000000000000000000000000000";
+
+    #[test]
+    fn a_block_hides_both_players_from_each_other() {
+        let register = crate::prudp::tests::hex(REGISTER);
+        let mut lobby = Matchmaking::default();
+        for pid in [1000, 1001] {
+            lobby.register_stations(pid, Vec::new());
+            lobby.set_name(pid, format!("player {pid}"));
+        }
+        let id = lobby.call(1000, 1, &register).unwrap().unwrap();
+        let invite = Writer::default().bytes(&id).u32(1).u32(1001).string("hi");
+        lobby.call(1000, 5, &invite.0).unwrap().unwrap();
+        let nobody = Writer::default().u32(0).0;
+
+        lobby.set_block(1001, 1000, true);
+        assert_eq!(lobby.friends_of(1000, 1), nobody);
+        assert_eq!(lobby.friends_of(1001, 1), nobody);
+        assert_eq!(lobby.call(1001, 10, &[]).unwrap().unwrap(), nobody);
+        lobby.call(1000, 5, &invite.0).unwrap().unwrap();
+        assert_eq!(lobby.call(1001, 10, &[]).unwrap().unwrap(), nobody);
+        let join = Writer::default().bytes(&id).string("");
+        assert_eq!(
+            lobby.call(1001, 11, &join.0),
+            Some(Err(ERROR_ACCESS_DENIED))
+        );
+
+        // Only the player who blocked can lift it.
+        lobby.set_block(1000, 1001, false);
+        assert_eq!(lobby.friends_of(1000, 1), nobody);
+        lobby.set_block(1001, 1000, false);
+        assert_ne!(lobby.friends_of(1000, 1), nobody);
+        assert_ne!(lobby.friends_of(1001, 1), nobody);
+    }
 
     #[test]
     fn an_invitation_reaches_its_guest_until_answered() {
