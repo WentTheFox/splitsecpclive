@@ -50,7 +50,7 @@ Constraints:
  * `Login` carries no password, so the server stores the derived Kerberos key, one per username.
  * The website (`splitsecpclive/web`) has registration, sign-in, password reset and game accounts (create, claim by game password, new password); its game-account, block and statistics pages call the game server's private API (`src/api.rs` here), so it has no role on the game database. Its `game.rs` keeps the server's key and name rules only to check a password against Back on Air and for a nicer form error. Its tests passed on 2026-12-03 against a stand-in game API. The block list lifts blocks, which the API applies to the live lobby at once; a new game password from the website ends that PID's connection (the API pushes it onto the server's sign-out list), while `splitsecpclive account` still announces it with a `passwords` notification (the API's direct push is not tried with the game; the game's own `ChangePassword` is not announced). A connection replaced by a newer sign-in or a password change is sent a PRUDP DISCONNECT; whether the game acts on it is not tried. Before that, the replaced game was only forgotten: it went on looking signed in, its packets dropped, until it signed in again and replaced the other. Reset mail uses the `smtp` mailer in the website's `src/smtp.rs` (no authentication; tested against a stand-in server, not a real relay) and needs a `queue:work` worker. The `log` mailer writes reset links to the log, so never run the worker with it. The public `/statistics` page (the numbers come from `src/stats.rs` here; not tried against a running game; races and countries are not counted). TOTP 2FA is in the website's `src/http/handlers/two_factor.rs` (not tried with a real authenticator app). Passkeys (`handlers/passkeys.rs`, webauthn-rs, which needs OpenSSL, so the website does not build natively on Windows) were tried with a software authenticator and Edge's virtual one, not with a real device. Still to do: the game's leaderboards (protocols 101/102, currently refused). "Sign in through Steam" (OpenID 2.0) is wanted there; it can't authenticate the game itself.
 
-Game database and API (2026-12-03, deployed): the game server owns `accounts`, `blocks`, `server_state`, `daily_players`, `daily_stats` and `server_now` in its own database. `migrations/` creates them through `splitsecpclive migrate` (checksums, one migration at a time, an advisory lock against a second runner); the website never writes them. The cutover copied the tables with no players signed in; the old game tables stay in the website's database for rollback until the cleanup. The website now lives in its own repository (`splitsecpclive/web`); the tray app is next. Plan and endpoints: `docs/game-web-split.md`.
+Game database and API (2026-12-03, deployed): the game server owns `accounts`, `blocks`, `server_state`, `daily_players`, `daily_stats` and `server_now` in its own database. `migrations/` creates them through `splitsecpclive migrate` (checksums, one migration at a time, an advisory lock against a second runner); the website never writes them. The cutover copied the tables with no players signed in; the old game tables stay in the website's database for rollback until the cleanup. The website (`splitsecpclive/web`) and the tray app (`splitsecpclive/desktop`) are now separate repositories; this one keeps the server and the protocol crate they share. Plan and endpoints: `docs/game-web-split.md`.
 
 Open questions:
 
@@ -72,32 +72,28 @@ Agreed order:
  * `src/main.rs`: command line (`server`, `relay`, `account`, `migrate`)
  * `src/api.rs`: the website's private JSON API (game accounts, blocks, statistics)
  * `src/migrate.rs`: the game database's migrations; `migrations/` holds the SQL
- * `src/prudp.rs`: packet parsing, encoding and checksum
- * `src/rmc.rs`: remote method calls and their data types
- * `src/crypto.rs`: RC4, key derivation, ticket sealing
+ * `protocol/`: the crate shared with the tray app: `prudp` (packets), `rmc` (calls), `crypto`, `relay`, `describe` and `logging`
  * `src/server.rs`: authentication and secure servers
  * `src/matchmaking.rs`: lobbies, in memory
  * `src/accounts.rs`: game database accounts, game passwords, blocks and statistics
- * `src/relay.rs`: forwarder for both ports
  * `src/limits.rs`: rate limits
  * `src/tunnel.rs`: tunnel for patched games (`SPLITSECPC_TUNNEL=1`)
  * `src/racetunnel.rs`: tunnel for unpatched games
  * `src/raceprotocol.rs`: reads what the race tunnel carries, to count events and note anomalies; it must never hold traffic back. Format in `docs/race-protocol.md`
- * `desktop/`: player-side tray app, its own workspace; shares `relay.rs`, `describe.rs`, `logging.rs`, `crypto.rs` and `prudp.rs` by path. Test it separately in that folder
+ * Tray app: github.com/splitsecpclive/desktop, its own repository and releases; uses the protocol crate from here by git tag
  * `src/metrics.rs`: Prometheus metrics (`SPLITSECPC_METRICS`); label values must stay fixed strings, never anything about a player
- * `src/describe.rs`: plain words for packets, for the logs
  * Website: github.com/splitsecpclive/web, its own repository, crate, image and Argo Application; its own database, and the game server's API for game accounts, blocks and statistics
 
 ## Conventions
 
- * Commit messages for the tray app follow Conventional Commits (checked by commitlint when `desktop/` changes). release-please turns them into versions, `CHANGELOG.md` and releases with desktop builds (`.github/workflows/desktop.yml`); the version lives only in `desktop/`. Do not bump it by hand. Other changes may use any message.
- * Log through `log_error!`, `log_warn!`, `log_info!` and `log_debug!` (`src/logging.rs`). `warn` is for anything we do not know exactly (unknown calls, messages, packets) and for refusals; `error` for failures; player activity is `info`, packet traffic `debug`. Above `debug`, never log a password key or a player's IP address: use `server::who`, and add what a new call says to `describe::details`.
- * Terms: "tunnel" is race traffic routed through the server; "relay" is everything else (the `relay` command, `src/relay.rs`). Back on Air's own names (`online_relay`, `relay.py`) stay as they are.
+ * The tray app's repository (`splitsecpclive/desktop`) uses Conventional Commits; release-please turns them into versions, `CHANGELOG.md` and releases with Windows and Linux builds there. This repository and the website may use any message.
+ * Log through `log_error!`, `log_warn!`, `log_info!` and `log_debug!` (`protocol/src/logging.rs`). `warn` is for anything we do not know exactly (unknown calls, messages, packets) and for refusals; `error` for failures; player activity is `info`, packet traffic `debug`. Above `debug`, never log a password key or a player's IP address: use `server::who`, and add what a new call says to `describe::details`.
+ * Terms: "tunnel" is race traffic routed through the server; "relay" is everything else (the `relay` command, `protocol/src/relay.rs`). Back on Air's own names (`online_relay`, `relay.py`) stay as they are.
  * All schema changes are migrations: the website's are Laravel migrations in that repository's `database/migrations`, the game server's are SQL files in `migrations/` applied by `splitsecpclive migrate`. Neither app creates tables at runtime, and an applied migration is never edited: add the next one.
  * `cargo test` in the website repository needs `DATABASE_URL` pointing at a role with CREATEDB (each test gets a numbered copy of the database); with a scratch role its suite passed on 2026-12-03, against a stand-in game API in its `tests/support`.
  * Rust, with few external crates (in the game server). The original JavaScript experiment was deliberately replaced; it's only in git history.
  * Before finishing a change: `cargo fmt --check`, `cargo clippy --all-targets` and `cargo test`.
- * The captures in `src/prudp.rs` are real packets sent by the game and must round-trip byte for byte. Never edit them to make a test pass; add new ones as they are captured.
+ * The captures in `protocol/src/prudp.rs` are real packets sent by the game and must round-trip byte for byte. Never edit them to make a test pass; add new ones as they are captured.
  * Mark protocol claims as verified (seen from the game) or assumed, in comments and docs.
  * Keep `README.md` in step with what actually works.
  * The setup relies on public DNS resolving `splitsecpclive.quazal.net` to `127.0.0.1`, which this project doesn't necessarily control. Keep the hosts file method documented.

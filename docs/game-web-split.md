@@ -1,9 +1,10 @@
 # Splitting the game server from the web app
 
-Status: the boundary is built and deployed (2026-12-03), and the website is split
-into its own repository `splitsecpclive/web`. The game server uses its own
-database and the website calls its private API. The old game tables are still in
-the website's database for rollback; the tray app is still in this repository.
+Status: the boundary is built and deployed (2026-12-03), and all three
+repositories are split: `splitsecpclive/server` (this one), `splitsecpclive/web`
+and `splitsecpclive/desktop`. The game server uses its own database and the
+website calls its private API; the tray app uses the protocol crate from here by
+git tag. The old game tables are still in the website's database for rollback.
 Sections marked **planned** are not implemented yet.
 
 ## Built here (2026-12-03)
@@ -44,7 +45,7 @@ Three repositories:
 
 | Repository | Contains | Image |
 | --- | --- | --- |
-| `splitsecpclive/server` | game server, race tunnel, relay command, game database migrations, shared protocol crate, tray app for now | `ghcr.io/splitsecpclive/server` |
+| `splitsecpclive/server` | game server, race tunnel, relay command, game database migrations, shared protocol crate | `ghcr.io/splitsecpclive/server` |
 | `splitsecpclive/web` | website, website database migrations, queue worker | `ghcr.io/splitsecpclive/web` |
 | `splitsecpclive/desktop` | tray app and the relay it runs; uses the shared protocol crate from the server repository | desktop release |
 
@@ -157,10 +158,10 @@ sessions and lobbies.
 1. **Boundary in the monorepo (this repo).** Game schema and `migrate`
    command, API, web client, Rathalos game database/role/secret, API Service,
    NetworkPolicy and env. Built and deployed 2026-12-03.
-2. **Desktop split (planned).** Extract `prudp`, `rmc`, `crypto`, `relay`,
-   `describe` and `logging` into a protocol crate; move `desktop/` and its
-   release workflow to `splitsecpclive/desktop`, depending on the crate by git
-   tag.
+2. **Desktop split.** Done 2026-12-03: the tray app is `splitsecpclive/desktop`
+   with its own releases; it takes `prudp`, `rmc`, `crypto`, `relay`, `describe`
+   and `logging` from the `splitsecpclive-protocol` crate here, by the
+   `protocol-v0.1.0` git tag.
 3. **Web split.** Done 2026-12-03: the website is `splitsecpclive/web` with its
    own migrations, CI, `ghcr.io/splitsecpclive/web` image, Argo Application and
    Image Updater entry. The server image no longer rebuilds for a web or web
