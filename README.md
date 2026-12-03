@@ -37,7 +37,9 @@ An unmodified game can go online on `splitsecpclive.went.tf` with one line in yo
 
 The hosts file is `C:\Windows\System32\drivers\etc\hosts` on Windows (edit it as administrator) and `/etc/hosts` on Linux (for Proton too). A hosts file takes only an IP address, so if this stops working, check the server's current one with `nslookup splitsecpclive.went.tf` and update the line. Remove the line to go back, and before using the desktop app or a server of your own. Restart the game after changing it.
 
-This has not been tried with the game yet. It should work because the app only forwards the game's packets unchanged, and the server already gives games its own public address for their second connection. The app adds one thing the hosts entry does not: it reconnects when your network changes.
+A race between two computers on one network has been finished this way; between networks it has not been tried. The app adds one thing the hosts entry does not: it reconnects when your network changes.
+
+Without administrator rights on the computer: if your router or a DNS server on your network (such as Pi-hole or AdGuard Home) lets you add records, point `splitsecpclive.quazal.net` at the same address there instead. This has not been tried.
 
 ## Desktop app
 
