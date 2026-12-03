@@ -95,7 +95,6 @@ Optional switches, each enabled by setting it to `1`:
 | `SPLITSECPC_OPEN_REGISTRATION` | The game may create accounts and change passwords by itself (guest login), as Back on Air's `online_autologin` does. Anyone who can reach the server can then register |
 | `SPLITSECPC_TUNNEL` | Tunnel race traffic for games patched with Back on Air (their `online_relay` setting), two ports above the main one (`31122`) |
 | `SPLITSECPC_TUNNEL_ONLY` | With the above: never tell patched games where each other are, so all their traffic goes through the server. Not tried with the game yet |
-| `SPLITSECPC_LIST_AS_PUBLIC` | Comma-separated account names whose private lobbies a public search reports as public, so anyone searching may join them. An experiment towards two-player public races; not tried with the game |
 
 With both on, two games patched with Back on Air signed in automatically and joined a private lobby. The tunnel carried traffic only briefly before the games connected directly, so a race through it is untested.
 

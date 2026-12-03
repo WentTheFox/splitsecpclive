@@ -27,11 +27,6 @@ const NOTIFY_GONE: u32 = 109_000;
 const MAX_GATHERINGS: usize = 256;
 const MAX_TAIL: usize = 256;
 const MAX_RESULTS: u32 = 20;
-/// How a gathering's type specific data starts, assumed from what games sent:
-/// 1 in public lobbies, 2 in private ones. A game that finds a 2 in a search
-/// joins and leaves again at once.
-const PUBLIC: [u8; 4] = [1, 0, 0, 0];
-const PRIVATE: [u8; 4] = [2, 0, 0, 0];
 
 #[derive(Debug, Clone)]
 struct Gathering {
@@ -160,9 +155,6 @@ pub struct Matchmaking {
     names: HashMap<u32, String>,
     /// Set to send players' traffic to each other through us.
     pub race_tunnel: Option<RaceTunnel>,
-    /// Account names whose private lobbies searches report as public. An
-    /// experiment, so that two players can race from a public search.
-    pub list_as_public: Vec<String>,
     /// Who accepted whom, stored both ways.
     friendships: HashSet<(u32, u32)>,
     /// (who blocked, whom), as kept in the database. Everybody else is a friend.
@@ -599,24 +591,8 @@ impl Matchmaking {
             .collect();
         found
             .iter()
-            .fold(Writer::default().u32(found.len() as u32), |w, g| {
-                self.as_listed(g).write(w)
-            })
+            .fold(Writer::default().u32(found.len() as u32), |w, g| g.write(w))
             .0
-    }
-
-    /// A gathering as a search reports it. The gathering itself stays as it is.
-    fn as_listed(&self, gathering: &Gathering) -> Gathering {
-        let mut listed = gathering.clone();
-        let chosen = self.names.get(&gathering.owner).is_some_and(|name| {
-            let mut wanted = self.list_as_public.iter();
-            wanted.any(|wanted| wanted.eq_ignore_ascii_case(name))
-        });
-        if chosen && listed.tail.starts_with(&PRIVATE) {
-            listed.tail[..4].copy_from_slice(&PUBLIC);
-            log_info!("Lobby {}: listed as public though private", listed.id);
-        }
-        listed
     }
 
     /// Answers a MatchMaking call by `pid`: the response data or an error code.
@@ -902,30 +878,6 @@ mod tests {
         assert_eq!(lobby.call(1001, 6, &id).unwrap().unwrap(), [1]);
         assert!(lobby.gatherings[&1].participants.contains(&1001));
         assert_eq!(lobby.call(1001, 10, &[]).unwrap().unwrap(), [0; 4]);
-    }
-
-    #[test]
-    fn only_a_chosen_hosts_private_lobby_is_listed_as_public() {
-        let register = crate::prudp::tests::hex(REGISTER);
-        let mut lobby = Matchmaking::default();
-        lobby.set_name(1000, "Host".into());
-        lobby.call(1000, 1, &register).unwrap().unwrap();
-        // The game's own data, made private.
-        lobby.gatherings.get_mut(&1).unwrap().tail[..4].copy_from_slice(&PRIVATE);
-
-        let find = Writer::default().string("ATVGameSession").u32(0).u32(20);
-        let listed = |lobby: &mut Matchmaking| {
-            let found = lobby.call(1001, 17, &find.0).unwrap().unwrap();
-            let mut found = Reader(&found);
-            assert_eq!(found.u32(), Some(1));
-            Gathering::read(&mut found).unwrap().tail[..4].to_vec()
-        };
-        assert_eq!(listed(&mut lobby), PRIVATE);
-        lobby.list_as_public = vec!["someone else".into()];
-        assert_eq!(listed(&mut lobby), PRIVATE);
-        lobby.list_as_public = vec!["host".into()];
-        assert_eq!(listed(&mut lobby), PUBLIC);
-        assert!(lobby.gatherings[&1].tail.starts_with(&PRIVATE));
     }
 
     #[test]
