@@ -1,5 +1,9 @@
+mod accounts;
+mod crypto;
+mod matchmaking;
 mod prudp;
 mod relay;
+mod rmc;
 mod server;
 
 use std::io;
@@ -10,8 +14,15 @@ const DEFAULT_PORT: u16 = 31120;
 const USAGE: &str = "Usage:
   splitsecpclive server [listen]          default: 0.0.0.0:31120
   splitsecpclive relay <remote> [listen]  default: 127.0.0.1:31120
+  splitsecpclive account <username> [-]   create or reset a game password;
+                                          with -, read it from standard input
 
-Addresses are host:port.";
+Addresses are host:port. The secure server uses the next port up.
+
+Environment:
+  SPLITSECPC_DATABASE  PostgreSQL connection string (default: local socket,
+                       user and database splitsecpclive)
+  SPLITSECPC_ADDRESS   address the game reaches the server at (default: 127.0.0.1)";
 
 /// UDP sockets report ICMP errors from earlier sends on receive (notably on
 /// Windows), which must not take the whole process down.
@@ -28,12 +39,51 @@ fn hex(data: &[u8]) -> String {
     data.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+fn env(name: &str, default: &str) -> String {
+    std::env::var(name).unwrap_or_else(|_| default.into())
+}
+
+fn database_url() -> String {
+    env("SPLITSECPC_DATABASE", accounts::DEFAULT_DATABASE)
+}
+
+fn account(name: &str, from_stdin: bool) -> io::Result<()> {
+    let password = if from_stdin {
+        let mut line = String::new();
+        io::stdin().read_line(&mut line)?;
+        line.trim_end_matches(['\r', '\n']).to_string()
+    } else {
+        accounts::generate_password()
+    };
+    if password.is_empty() || password.len() > accounts::MAX_PASSWORD {
+        return Err(io::Error::other("the password must be 1 to 16 characters"));
+    }
+    let account = accounts::Database::connect(&database_url())
+        .and_then(|database| database.set_password(name, &password))
+        .map_err(io::Error::other)?;
+    println!("Account {name:?} (PID {}) saved.", account.pid);
+    if !from_stdin {
+        println!("Game password, shown only now: {password}");
+    }
+    Ok(())
+}
+
+fn server(listen: &str) -> io::Result<()> {
+    server::run(
+        listen,
+        &database_url(),
+        &env("SPLITSECPC_ADDRESS", "127.0.0.1"),
+    )
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let result = match args[..] {
-        ["server"] => server::run(&format!("0.0.0.0:{DEFAULT_PORT}")),
-        ["server", listen] => server::run(listen),
+        ["account", name] => account(name, false),
+        ["account", name, "-"] => account(name, true),
+        ["server"] => server(&format!("0.0.0.0:{DEFAULT_PORT}")),
+        ["server", listen] => server(listen),
         ["relay", remote] => relay::run(&format!("127.0.0.1:{DEFAULT_PORT}"), remote),
         ["relay", remote, listen] => relay::run(listen, remote),
         _ => {

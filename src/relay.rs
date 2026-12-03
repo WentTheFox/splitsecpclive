@@ -24,7 +24,20 @@ pub fn run(listen: &str, remote: &str) -> io::Result<()> {
         .next()
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "remote did not resolve"))?;
     let local = UdpSocket::bind(listen)?;
+    // The secure server is one port up from the authentication server.
+    let next = |mut address: SocketAddr| {
+        address.set_port(address.port().wrapping_add(1));
+        address
+    };
+    let secure = UdpSocket::bind(next(local.local_addr()?))?;
+    let secure_remote = next(remote);
     println!("Relaying {} -> {remote}", local.local_addr()?);
+    println!("Relaying {} -> {secure_remote}", secure.local_addr()?);
+    thread::spawn(move || {
+        if let Err(error) = forward(secure, secure_remote) {
+            eprintln!("Secure relay stopped: {error}");
+        }
+    });
     forward(local, remote)
 }
 

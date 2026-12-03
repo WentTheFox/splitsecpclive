@@ -1,122 +1,891 @@
-use std::collections::hash_map::RandomState;
-use std::hash::{BuildHasher, Hasher};
+//! The authentication server and the secure server. Formats other than what the
+//! README lists as verified follow other Quazal games and are assumptions.
+
+use std::collections::HashMap;
 use std::io;
 use std::net::{SocketAddr, UdpSocket};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use crate::prudp::{Packet, FLAG_ACK, FLAG_NEED_ACK, TYPE_CONNECT, TYPE_SYN};
+use crate::accounts::{Account, Accounts, Database};
+use crate::crypto::{self, payload_cipher};
+use crate::matchmaking::Matchmaking;
+use crate::prudp::*;
+use crate::rmc::{Reader, Request, Writer};
 use crate::{hex, is_transient};
 
-/// Builds the reply to a packet, if we know one.
-///
-/// `connection_signature` is what the client must sign its CONNECT with.
-fn respond(request: &Packet, connection_signature: [u8; 4]) -> Option<Packet> {
-    if request.flags & FLAG_NEED_ACK == 0 {
-        return None;
+const PROTOCOL_AUTHENTICATION: u8 = 0x0a;
+const PROTOCOL_NAT: u8 = 0x03;
+const PROTOCOL_SECURE: u8 = 0x0b;
+const PROTOCOL_FRIENDS: u8 = 0x14;
+const PROTOCOL_MATCHMAKING: u8 = 0x15;
+const PROTOCOL_NOTIFICATIONS: u8 = 0x0e;
+
+/// The principal of the secure server, which tickets are issued for.
+const SERVER_PID: u32 = 2;
+
+const RESULT_OK: u32 = 0x0001_0001;
+/// RendezVous::InvalidUsername
+const ERROR_INVALID_USERNAME: u32 = 0x8003_0064;
+
+/// Larger than any message we expect, so a peer cannot fill our memory.
+const MAX_MESSAGE: usize = 64 * 1024;
+const MAX_CONNECTIONS: usize = 1024;
+/// Payload bytes of one DATA packet of ours.
+const MAX_FRAGMENT: usize = 900;
+const RESEND_AFTER: Duration = Duration::from_millis(1500);
+const RESEND_TRIES: u8 = 8;
+/// Silence after which a client is pinged, and again as long as it lasts.
+const PING_AFTER: Duration = Duration::from_secs(10);
+/// Silence after which a client is dropped. The game can be quiet for long
+/// during a race, so players sharing a lobby get much longer.
+const IDLE_DROP: Duration = Duration::from_secs(180);
+const IDLE_DROP_IN_GAME: Duration = Duration::from_secs(1200);
+const IDLE_DROP_AUTHENTICATION: Duration = Duration::from_secs(20);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Service {
+    Authentication,
+    Secure,
+}
+
+pub struct Config {
+    pub accounts: Box<dyn Accounts>,
+    /// Where the game is told to find the secure server.
+    pub secure_address: String,
+    pub secure_port: u16,
+    /// Encrypts the part of a ticket only the server reads.
+    pub ticket_key: [u8; 16],
+    pub matchmaking: Mutex<Matchmaking>,
+    /// Tell players about joins and departures. The layout is unverified.
+    pub notifications: bool,
+}
+
+struct Unacked {
+    datagram: Vec<u8>,
+    sent: Instant,
+    tries: u8,
+}
+
+struct Connection {
+    /// Signs everything we send to this client.
+    client_signature: [u8; 4],
+    session: u8,
+    sequence: u16,
+    pid: Option<u32>,
+    fragments: Vec<u8>,
+    /// What we answered to each request, to repeat it if it is sent again.
+    replies: HashMap<u16, Vec<Vec<u8>>>,
+    /// The client's CONNECT, to address packets of our own.
+    template: Packet,
+    /// Our reliable packets awaiting an acknowledgement, by sequence ID.
+    unacked: HashMap<u16, Unacked>,
+    last_seen: Instant,
+    last_ping: Option<Instant>,
+    ping_sequence: u16,
+}
+
+impl Connection {
+    /// Splits a message into reliable DATA packets (the last has fragment ID
+    /// 0) and keeps them until acknowledged.
+    fn send(&mut self, message: &[u8]) -> Vec<Vec<u8>> {
+        let parts: Vec<&[u8]> = message.chunks(MAX_FRAGMENT).collect();
+        parts
+            .iter()
+            .enumerate()
+            .map(|(i, part)| {
+                self.sequence = self.sequence.wrapping_add(1);
+                let fragment = if i + 1 == parts.len() { 0 } else { i + 1 };
+                let mut body = vec![fragment as u8];
+                body.extend(pack(part));
+                let datagram = Packet {
+                    kind: TYPE_DATA,
+                    sequence: self.sequence,
+                    session: self.session,
+                    ..reply_to(
+                        &self.template,
+                        FLAG_RELIABLE | FLAG_NEED_ACK,
+                        self.client_signature,
+                        body,
+                    )
+                }
+                .encode();
+                let unacked = Unacked {
+                    datagram: datagram.clone(),
+                    sent: Instant::now(),
+                    tries: 1,
+                };
+                self.unacked.insert(self.sequence, unacked);
+                datagram
+            })
+            .collect()
     }
-    let reply = Packet {
+}
+
+pub struct Server {
+    service: Service,
+    config: Arc<Config>,
+    connections: HashMap<(SocketAddr, u8), Connection>,
+    outbox: Vec<(SocketAddr, Vec<u8>)>,
+    /// Number of our latest call to a client.
+    calls: u32,
+}
+
+/// A packet going back the way `request` came.
+fn reply_to(request: &Packet, flags: u8, signature: [u8; 4], body: Vec<u8>) -> Packet {
+    Packet {
         source: request.destination,
         destination: request.source,
         kind: request.kind,
-        flags: FLAG_ACK,
+        flags,
         session: request.session,
-        signature: [0; 4],
+        signature,
         sequence: request.sequence,
-        body: Vec::new(),
-    };
-    match request.kind {
-        TYPE_SYN => Some(Packet {
-            body: connection_signature.to_vec(),
-            ..reply
-        }),
-        TYPE_CONNECT => Some(Packet {
-            // The client's own connection signature signs what we send to it.
-            signature: request.body.get(..4)?.try_into().ok()?,
-            body: vec![0; 4],
-            ..reply
-        }),
-        _ => None,
+        body,
     }
 }
 
-/// A per-address signature, so that no per-client state is needed yet.
-fn signature_for(keys: &RandomState, peer: SocketAddr) -> [u8; 4] {
-    let mut hasher = keys.build_hasher();
-    hasher.write(peer.to_string().as_bytes());
-    (hasher.finish() as u32).to_le_bytes()
+/// Strips the compression flag from a decrypted payload and inflates it.
+fn unpack(payload: &[u8]) -> Option<Vec<u8>> {
+    match payload.split_first()? {
+        (0, data) => Some(data.to_vec()),
+        (_, data) => {
+            miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(data, MAX_MESSAGE).ok()
+        }
+    }
 }
 
-pub fn run(listen: &str) -> io::Result<()> {
-    let socket = UdpSocket::bind(listen)?;
-    println!("LSTN {}", socket.local_addr()?);
+fn pack(message: &[u8]) -> Vec<u8> {
+    let mut payload = vec![0];
+    payload.extend_from_slice(message);
+    payload_cipher(&payload)
+}
 
-    let keys = RandomState::new();
+impl Server {
+    pub fn new(service: Service, config: Arc<Config>) -> Self {
+        Server {
+            service,
+            config,
+            connections: HashMap::new(),
+            outbox: Vec::new(),
+            calls: 0,
+        }
+    }
+
+    /// Returns the datagrams to send back to `peer`.
+    ///
+    /// `signature` is what the client must sign with if this is a SYN.
+    pub fn handle(
+        &mut self,
+        peer: SocketAddr,
+        packet: &Packet,
+        signature: [u8; 4],
+    ) -> Vec<Vec<u8>> {
+        let key = (peer, packet.source);
+        if let Some(connection) = self.connections.get_mut(&key) {
+            connection.last_seen = Instant::now();
+            connection.last_ping = None;
+        }
+        if packet.flags & FLAG_ACK != 0 {
+            if packet.kind == TYPE_DATA {
+                if let Some(connection) = self.connections.get_mut(&key) {
+                    connection.unacked.remove(&packet.sequence);
+                }
+            }
+            return Vec::new();
+        }
+        match packet.kind {
+            TYPE_SYN => {
+                let reply = reply_to(packet, FLAG_ACK, [0; 4], signature.to_vec());
+                vec![reply.encode()]
+            }
+            TYPE_CONNECT => self.connect(key, packet),
+            TYPE_DATA => self.data(key, packet),
+            TYPE_DISCONNECT | TYPE_PING => {
+                let Some(connection) = self.connections.get(&key) else {
+                    return Vec::new();
+                };
+                let reply = reply_to(packet, FLAG_ACK, connection.client_signature, Vec::new());
+                if packet.kind == TYPE_DISCONNECT {
+                    println!("{:?}: {peer} disconnected", self.service);
+                    self.drop_connection(key);
+                }
+                vec![reply.encode()]
+            }
+            _ => {
+                println!("TODO no reply for {packet:?}");
+                Vec::new()
+            }
+        }
+    }
+
+    fn lobbies(&self) -> std::sync::MutexGuard<'_, Matchmaking> {
+        self.config.matchmaking.lock().expect("matchmaking lock")
+    }
+
+    fn drop_connection(&mut self, key: (SocketAddr, u8)) {
+        let Some(pid) = self.connections.remove(&key).and_then(|c| c.pid) else {
+            return;
+        };
+        self.lobbies().player_gone(pid);
+        self.send_notices();
+    }
+
+    fn send_notices(&mut self) {
+        let notices = self.lobbies().take_notices();
+        if !self.config.notifications {
+            return;
+        }
+        for notice in notices {
+            println!("Notify: {notice:?}");
+            let data = Writer::default()
+                .u32(notice.source)
+                .u32(notice.kind)
+                .u32(notice.parameters[0])
+                .u32(notice.parameters[1])
+                .string(&notice.text);
+            self.call_client(notice.to, PROTOCOL_NOTIFICATIONS, 1, &data.0);
+        }
+    }
+
+    /// Resends what was not acknowledged, pings silent clients and drops dead
+    /// ones. Returns the datagrams to send.
+    pub fn tick(&mut self, now: Instant) -> Vec<(SocketAddr, Vec<u8>)> {
+        let mut dead = Vec::new();
+        for (&key, connection) in &mut self.connections {
+            let idle = now.saturating_duration_since(connection.last_seen);
+            let limit = match (self.service, connection.pid) {
+                (Service::Authentication, _) => IDLE_DROP_AUTHENTICATION,
+                (_, Some(pid))
+                    if self
+                        .config
+                        .matchmaking
+                        .lock()
+                        .expect("matchmaking lock")
+                        .in_game(pid) =>
+                {
+                    IDLE_DROP_IN_GAME
+                }
+                _ => IDLE_DROP,
+            };
+            let mut lost = false;
+            for unacked in connection.unacked.values_mut() {
+                if now.saturating_duration_since(unacked.sent) < RESEND_AFTER {
+                    continue;
+                }
+                if unacked.tries >= RESEND_TRIES {
+                    lost = true;
+                    break;
+                }
+                unacked.tries += 1;
+                unacked.sent = now;
+                self.outbox.push((key.0, unacked.datagram.clone()));
+            }
+            if lost || idle > limit {
+                println!("{:?}: {} timed out", self.service, key.0);
+                dead.push(key);
+                continue;
+            }
+            let ping_due = connection
+                .last_ping
+                .is_none_or(|at| now.saturating_duration_since(at) >= PING_AFTER);
+            if self.service == Service::Secure && idle >= PING_AFTER && ping_due {
+                connection.last_ping = Some(now);
+                connection.ping_sequence = connection.ping_sequence.wrapping_add(1);
+                let ping = Packet {
+                    kind: TYPE_PING,
+                    sequence: connection.ping_sequence,
+                    session: connection.session,
+                    ..reply_to(
+                        &connection.template,
+                        FLAG_NEED_ACK,
+                        connection.client_signature,
+                        Vec::new(),
+                    )
+                };
+                self.outbox.push((key.0, ping.encode()));
+            }
+        }
+        for key in dead {
+            self.drop_connection(key);
+        }
+        self.take_outbox()
+    }
+
+    fn connect(&mut self, key: (SocketAddr, u8), packet: &Packet) -> Vec<Vec<u8>> {
+        let Some((client_signature, payload)) = packet.body.split_first_chunk::<4>() else {
+            return Vec::new();
+        };
+        if self.connections.len() >= MAX_CONNECTIONS {
+            self.connections.clear();
+        }
+        let mut connection = Connection {
+            client_signature: *client_signature,
+            session: packet.session,
+            sequence: 0,
+            pid: None,
+            fragments: Vec::new(),
+            replies: HashMap::new(),
+            template: packet.clone(),
+            unacked: HashMap::new(),
+            last_seen: Instant::now(),
+            last_ping: None,
+            ping_sequence: 0,
+        };
+        let mut body = vec![0; 4];
+        if self.service == Service::Secure {
+            let Some((pid, response)) = self.check_ticket(payload) else {
+                println!("Secure: rejected CONNECT from {}: {}", key.0, hex(payload));
+                return Vec::new();
+            };
+            println!("Secure: {} connected as PID {pid}", key.0);
+            connection.pid = Some(pid);
+            body.extend(response);
+            // A player signing in again replaces their old connection.
+            let old: Vec<_> = self
+                .connections
+                .iter()
+                .filter(|&(&other, c)| other != key && c.pid == Some(pid))
+                .map(|(&other, _)| other)
+                .collect();
+            for other in old {
+                self.drop_connection(other);
+            }
+        }
+        self.connections.insert(key, connection);
+        vec![reply_to(packet, FLAG_ACK, *client_signature, body).encode()]
+    }
+
+    /// Validates a secure CONNECT payload: the ticket we issued, then the PID,
+    /// connection ID and a challenge sealed with the session key. Returns the
+    /// PID and the payload of the answer.
+    fn check_ticket(&self, payload: &[u8]) -> Option<(u32, Vec<u8>)> {
+        // Whether the payload is wrapped like DATA is not known for this game.
+        let parse = |data: &[u8]| {
+            let mut reader = Reader(data);
+            Some((reader.buffer()?.to_vec(), reader.buffer()?.to_vec()))
+        };
+        let (wrapped, (ticket, check)) = match parse(payload) {
+            Some(buffers) => (false, buffers),
+            None => (true, parse(&unpack(&payload_cipher(payload))?)?),
+        };
+
+        let ticket = crypto::open(&self.config.ticket_key, &ticket)?;
+        let mut ticket = Reader(&ticket);
+        let pid = ticket.u32()?;
+        let session_key = ticket.bytes(16)?;
+
+        let check = crypto::open(session_key, &check)?;
+        let mut check = Reader(&check);
+        if check.u32()? != pid {
+            return None;
+        }
+        let _connection_id = check.u32()?;
+        let challenge = check.u32()?;
+        let response = Writer::default().u32(4).u32(challenge.wrapping_add(1)).0;
+        Some((pid, if wrapped { pack(&response) } else { response }))
+    }
+
+    fn data(&mut self, key: (SocketAddr, u8), packet: &Packet) -> Vec<Vec<u8>> {
+        let peer = key.0;
+        let Some(connection) = self.connections.get_mut(&key) else {
+            println!("DROP DATA from {peer}, which is not connected");
+            return Vec::new();
+        };
+        let Some((&fragment, payload)) = packet.body.split_first() else {
+            return Vec::new();
+        };
+        let ack = reply_to(
+            packet,
+            FLAG_ACK,
+            connection.client_signature,
+            vec![fragment],
+        )
+        .encode();
+        if let Some(replies) = connection.replies.get(&packet.sequence) {
+            return [vec![ack], replies.clone()].concat();
+        }
+
+        // Each fragment is wrapped on its own.
+        let Some(part) = unpack(&payload_cipher(payload)) else {
+            return vec![ack];
+        };
+        connection.fragments.extend(part);
+        if connection.fragments.len() > MAX_MESSAGE {
+            connection.fragments.clear();
+            return Vec::new();
+        }
+        if fragment != 0 {
+            connection.replies.insert(packet.sequence, Vec::new());
+            return vec![ack];
+        }
+        let message = std::mem::take(&mut connection.fragments);
+        let pid = connection.pid;
+        let request = Request::parse(&message);
+        let response = match &request {
+            Some(request)
+                if self.service == Service::Secure
+                    && request.protocol == PROTOCOL_NAT
+                    && matches!(request.method, 1 | 3) =>
+            {
+                pid.and_then(|pid| self.probe(pid, &request.parameters))
+                    .map(|()| request.success(&[]))
+            }
+            Some(request) => self.call(peer, pid, request),
+            None => None,
+        };
+        match &request {
+            Some(r) => println!(
+                "{:?}: protocol {:#04x} method {} call {} {}{}",
+                self.service,
+                r.protocol,
+                r.method,
+                r.call,
+                hex(&r.parameters),
+                if response.is_some() {
+                    ""
+                } else {
+                    " -- TODO not answered"
+                },
+            ),
+            // A request has the high bit of its protocol ID set; without it,
+            // this answers a call of ours.
+            None if message.get(4).is_some_and(|p| p & 0x80 == 0) => {
+                println!("{:?}: answer to our call {}", self.service, hex(&message))
+            }
+            None => println!("{:?}: TODO unknown message {}", self.service, hex(&message)),
+        }
+
+        self.send_notices();
+        // The message may be the client's answer to a call of ours.
+        let Some(connection) = self.connections.get_mut(&key) else {
+            return vec![ack];
+        };
+        let replies: Vec<Vec<u8>> = response
+            .into_iter()
+            .flat_map(|response| connection.send(&response))
+            .collect();
+        connection.replies.insert(packet.sequence, replies.clone());
+        [vec![ack], replies].concat()
+    }
+
+    fn call(&self, peer: SocketAddr, pid: Option<u32>, request: &Request) -> Option<Vec<u8>> {
+        let mut parameters = Reader(&request.parameters);
+        match (self.service, request.protocol, request.method) {
+            // Login
+            (Service::Authentication, PROTOCOL_AUTHENTICATION, 1) => {
+                let name = parameters.string()?;
+                let account = match self.config.accounts.by_name(&name) {
+                    Ok(Some(account)) => account,
+                    Ok(None) => {
+                        println!("Login: no account named {name:?}");
+                        return Some(request.error(ERROR_INVALID_USERNAME));
+                    }
+                    Err(error) => {
+                        eprintln!("Login: account lookup failed: {error}");
+                        return None;
+                    }
+                };
+                println!("Login: {name:?} is PID {}", account.pid);
+                self.lobbies().set_name(account.pid, name);
+                let ticket = self.ticket(account);
+                let url = format!(
+                    "prudps:/address={};port={};CID=1;PID={SERVER_PID};sid=1;stream=3;type=2",
+                    self.config.secure_address, self.config.secure_port
+                );
+                let data = Writer::default()
+                    .u32(RESULT_OK)
+                    .u32(account.pid)
+                    .buffer(&ticket)
+                    // RVConnectionData: regular URL, no special protocols
+                    .string(&url)
+                    .u32(0)
+                    .string("")
+                    // Server build name
+                    .string("");
+                Some(request.success(&data.0))
+            }
+            // RequestTicket
+            (Service::Authentication, PROTOCOL_AUTHENTICATION, 3) => {
+                let account = match self.config.accounts.by_pid(parameters.u32()?) {
+                    Ok(account) => account?,
+                    Err(error) => {
+                        eprintln!("RequestTicket: account lookup failed: {error}");
+                        return None;
+                    }
+                };
+                let ticket = self.ticket(account);
+                let data = Writer::default().u32(RESULT_OK).buffer(&ticket);
+                Some(request.success(&data.0))
+            }
+            // Register and RegisterEx, whose extra data is not used
+            (Service::Secure, PROTOCOL_SECURE, 1 | 4) => {
+                let pid = pid?;
+                let count = parameters.u32()?;
+                let urls = (0..count.min(16))
+                    .map(|_| parameters.string())
+                    .collect::<Option<Vec<_>>>()?;
+                println!("Register: PID {pid} has {urls:?}");
+                let url = format!(
+                    "prudp:/address={};port={};sid=15;type=3",
+                    peer.ip(),
+                    peer.port()
+                );
+                // Others are told the game's own addresses, then the one we see.
+                // Ours is useless to them if it is loopback, and may be a
+                // relay's rather than the game's.
+                let mut stations = urls;
+                if !peer.ip().is_loopback() {
+                    stations.push(url.clone());
+                }
+                self.lobbies().register_stations(pid, stations);
+                let data = Writer::default().u32(RESULT_OK).u32(pid).string(&url);
+                Some(request.success(&data.0))
+            }
+            // RequestConnectionData and RequestURLs, about another player
+            (Service::Secure, PROTOCOL_SECURE, method @ (2 | 3)) => {
+                let _connection_id = parameters.u32()?;
+                let target = parameters.u32()?;
+                let urls = self.lobbies().stations_of(target);
+                let found = u8::from(urls.is_some());
+                let urls = urls.unwrap_or_default();
+                let data = urls.iter().fold(
+                    Writer::default().u8(found).u32(urls.len() as u32),
+                    |w, url| {
+                        let w = w.string(url);
+                        // The connection ID is the PID here.
+                        if method == 2 {
+                            w.u32(target)
+                        } else {
+                            w
+                        }
+                    },
+                );
+                Some(request.success(&data.0))
+            }
+            // AcceptFriendship: the method number is inferred from the older
+            // Quazal numbering, where the detailed list is 10 as here.
+            (Service::Secure, PROTOCOL_FRIENDS, 3) => {
+                let other = parameters.u32()?;
+                let accepted = self.lobbies().accept_friend(pid?, other);
+                Some(request.success(&[u8::from(accepted)]))
+            }
+            // GetDetailedList: relationship type, then whether it is reversed.
+            (Service::Secure, PROTOCOL_FRIENDS, 10) => {
+                let relationship = parameters.u8()?;
+                let friends = self.lobbies().friends_of(pid?, relationship);
+                Some(request.success(&friends))
+            }
+            (Service::Secure, PROTOCOL_MATCHMAKING, method) => {
+                let answer = self.lobbies().call(pid?, method, &request.parameters)?;
+                Some(match answer {
+                    Ok(data) => request.success(&data),
+                    Err(code) => request.error(code),
+                })
+            }
+            _ => None,
+        }
+    }
+
+    /// Queues a call of our own on a player's secure connection. The answer
+    /// is ignored.
+    fn call_client(&mut self, pid: u32, protocol: u8, method: u32, parameters: &[u8]) {
+        for (&(peer, _), connection) in &mut self.connections {
+            if connection.pid != Some(pid) {
+                continue;
+            }
+            self.calls += 1;
+            let message = Request {
+                protocol,
+                call: self.calls,
+                method,
+                parameters: parameters.to_vec(),
+            }
+            .encode();
+            for datagram in connection.send(&message) {
+                self.outbox.push((peer, datagram));
+            }
+        }
+    }
+
+    /// Datagrams for other peers than the one just handled.
+    pub fn take_outbox(&mut self) -> Vec<(SocketAddr, Vec<u8>)> {
+        std::mem::take(&mut self.outbox)
+    }
+
+    /// NATTraversal RequestProbeInitiation: have each target station probe the
+    /// caller, with InitiateProbe.
+    fn probe(&mut self, pid: u32, parameters: &[u8]) -> Option<()> {
+        let mut reader = Reader(parameters);
+        let count = reader.u32()?.min(16);
+        let targets: Vec<String> = (0..count).map(|_| reader.string()).collect::<Option<_>>()?;
+        let (own, others) = self.lobbies().probe(pid, &targets)?;
+        println!("Probe: asking PIDs {others:?} to probe {own}");
+        let own = Writer::default().string(&own).0;
+        for other in others {
+            self.call_client(other, PROTOCOL_NAT, 2, &own);
+        }
+        Some(())
+    }
+
+    /// A Kerberos ticket that only someone knowing the password can open.
+    fn ticket(&self, Account { pid, key }: Account) -> Vec<u8> {
+        let session_key: [u8; 16] = crypto::random();
+        let internal = Writer::default().u32(pid).bytes(&session_key);
+        let internal = crypto::seal(&self.config.ticket_key, &internal.0);
+        let ticket = Writer::default()
+            .bytes(&session_key)
+            .u32(SERVER_PID)
+            .buffer(&internal);
+        crypto::seal(&key, &ticket.0)
+    }
+}
+
+fn serve(socket: UdpSocket, mut server: Server) -> io::Result<()> {
+    let service = server.service;
+    println!("LSTN {} {service:?}", socket.local_addr()?);
+    let started = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    let secret: [u8; 16] = crypto::random();
     let mut buffer = [0; 65535];
+    // Wake up for resends and timeouts even when nothing arrives.
+    socket.set_read_timeout(Some(Duration::from_millis(500)))?;
+    let mut ticked = Instant::now();
     loop {
+        if ticked.elapsed() >= Duration::from_millis(500) {
+            ticked = Instant::now();
+            for (peer, datagram) in server.tick(ticked) {
+                if let Err(error) = socket.send_to(&datagram, peer) {
+                    eprintln!("Send to {peer} failed: {error}");
+                }
+            }
+        }
         let (length, peer) = match socket.recv_from(&mut buffer) {
             Ok(received) => received,
-            Err(error) if is_transient(&error) => continue,
+            Err(error)
+                if is_transient(&error)
+                    || matches!(
+                        error.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                    ) =>
+            {
+                continue
+            }
             Err(error) => return Err(error),
         };
         let data = &buffer[..length];
-        println!("RECV <<< {peer} {} ({length} bytes)", hex(data));
-
-        let request = match Packet::parse(data) {
+        let at = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .saturating_sub(started)
+            .as_secs_f32();
+        println!(
+            "RECV <<< {at:.1}s {service:?} {peer} {} ({length} bytes)",
+            hex(data)
+        );
+        let packet = match Packet::parse(data) {
             Ok(packet) => packet,
             Err(error) => {
                 println!("DROP {error:?}");
                 continue;
             }
         };
-        let Some(response) = respond(&request, signature_for(&keys, peer)) else {
-            println!("TODO no reply for {request:?}");
-            continue;
-        };
-        let response = response.encode();
-        match socket.send_to(&response, peer) {
-            Ok(_) => println!("SEND >>> {peer} {}", hex(&response)),
-            Err(error) => eprintln!("Send to {peer} failed: {error}"),
+        // Per address, so that a SYN needs no state.
+        let signature = crypto::seal(&secret, peer.to_string().as_bytes());
+        let signature = *signature.last_chunk().expect("longer than 4 bytes");
+        let mut outgoing: Vec<_> = server
+            .handle(peer, &packet, signature)
+            .into_iter()
+            .map(|response| (peer, response))
+            .collect();
+        outgoing.extend(server.take_outbox());
+        for (peer, response) in outgoing {
+            match socket.send_to(&response, peer) {
+                Ok(_) => println!("SEND >>> {at:.1}s {service:?} {peer} {}", hex(&response)),
+                Err(error) => eprintln!("Send to {peer} failed: {error}"),
+            }
         }
     }
+}
+
+/// Runs the authentication server on `listen` and the secure server one port up.
+pub fn run(listen: &str, database: &str, public_address: &str) -> io::Result<()> {
+    let accounts = Database::connect(database).map_err(io::Error::other)?;
+    let authentication = UdpSocket::bind(listen)?;
+    let mut address = authentication.local_addr()?;
+    address.set_port(
+        address
+            .port()
+            .checked_add(1)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no port above 65535"))?,
+    );
+    let secure = UdpSocket::bind(address)?;
+    let config = Arc::new(Config {
+        accounts: Box::new(accounts),
+        secure_address: public_address.to_string(),
+        secure_port: address.port(),
+        ticket_key: crypto::random(),
+        matchmaking: Mutex::default(),
+        notifications: std::env::var("SPLITSECPC_NOTIFICATIONS").is_ok_and(|v| v == "1"),
+    });
+    let secure_server = Server::new(Service::Secure, Arc::clone(&config));
+    let handle = thread::spawn(move || serve(secure, secure_server));
+    serve(authentication, Server::new(Service::Authentication, config))?;
+    handle.join().expect("secure server panicked")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::crypto::derive_key;
+    use crate::prudp::tests::hex as unhex;
 
-    fn packet(kind: u8, flags: u8, body: &[u8]) -> Packet {
+    struct OneAccount;
+
+    impl Accounts for OneAccount {
+        fn by_name(&self, name: &str) -> Result<Option<Account>, String> {
+            Ok((name == "WentTheFox").then(|| Account::new(1000, "hunter2")))
+        }
+
+        fn by_pid(&self, pid: u32) -> Result<Option<Account>, String> {
+            Ok((pid == 1000).then(|| Account::new(1000, "hunter2")))
+        }
+    }
+
+    fn config() -> Arc<Config> {
+        Arc::new(Config {
+            accounts: Box::new(OneAccount),
+            secure_address: "127.0.0.1".into(),
+            secure_port: 31121,
+            ticket_key: [7; 16],
+            matchmaking: Mutex::default(),
+            notifications: false,
+        })
+    }
+
+    fn peer() -> SocketAddr {
+        "127.0.0.1:9103".parse().unwrap()
+    }
+
+    fn packet(kind: u8, sequence: u16, body: Vec<u8>) -> Packet {
         Packet {
             source: 0x3f,
             destination: 0x31,
             kind,
-            flags,
-            session: 0x0d,
+            flags: FLAG_RELIABLE | FLAG_NEED_ACK,
+            session: 0xe5,
             signature: [0; 4],
-            sequence: 1,
-            body: body.to_vec(),
+            sequence,
+            body,
         }
+    }
+
+    /// Splits a successful response into its data.
+    fn response_data(datagram: &[u8]) -> Vec<u8> {
+        let packet = Packet::parse(datagram).unwrap();
+        let message = unpack(&payload_cipher(&packet.body[1..])).unwrap();
+        let mut body = Reader(Reader(&message).buffer().unwrap());
+        body.u8().unwrap();
+        assert_eq!(body.u8(), Some(1), "error response");
+        body.bytes(8).unwrap();
+        body.0.to_vec()
     }
 
     #[test]
     fn syn_gets_a_connection_signature() {
-        let reply = respond(&packet(TYPE_SYN, FLAG_NEED_ACK, &[0; 4]), [1, 2, 3, 4]).unwrap();
+        let mut server = Server::new(Service::Authentication, config());
+        let replies = server.handle(peer(), &packet(TYPE_SYN, 0, vec![0; 4]), [1, 2, 3, 4]);
+        let reply = Packet::parse(&replies[0]).unwrap();
         assert_eq!((reply.source, reply.destination), (0x31, 0x3f));
         assert_eq!((reply.kind, reply.flags), (TYPE_SYN, FLAG_ACK));
         assert_eq!(reply.body, [1, 2, 3, 4]);
     }
 
     #[test]
-    fn connect_is_signed_with_the_client_signature() {
-        let reply = respond(&packet(TYPE_CONNECT, FLAG_NEED_ACK, &[5, 6, 7, 8]), [0; 4]).unwrap();
-        assert_eq!((reply.kind, reply.flags), (TYPE_CONNECT, FLAG_ACK));
-        assert_eq!(reply.signature, [5, 6, 7, 8]);
+    fn login_then_secure_register() {
+        // The game's own Login request, captured after our handshake.
+        let login = Packet::parse(&unhex(
+            "3f3132e59b87714b0200000f9144db1375295005a260fd2a16f9b1a8338881c33ec75a3597b578",
+        ))
+        .unwrap();
+        let config = config();
+        let mut auth = Server::new(Service::Authentication, Arc::clone(&config));
+        auth.handle(peer(), &packet(TYPE_CONNECT, 1, vec![9; 4]), [0; 4]);
+        let replies = auth.handle(peer(), &login, [0; 4]);
+        assert_eq!(replies.len(), 2, "acknowledgement and response");
+        assert_eq!(auth.handle(peer(), &login, [0; 4]), replies);
+
+        let data = response_data(&replies[1]);
+        let mut data = Reader(&data);
+        assert_eq!(data.u32(), Some(RESULT_OK));
+        let pid = data.u32().unwrap();
+        let ticket = crypto::open(&derive_key(b"hunter2", pid), data.buffer().unwrap()).unwrap();
+        assert!(data.string().unwrap().contains("port=31121"));
+        let mut ticket = Reader(&ticket);
+        let session_key = ticket.bytes(16).unwrap();
+        assert_eq!(ticket.u32(), Some(SERVER_PID));
+        let internal = ticket.buffer().unwrap();
+
+        let check = Writer::default().u32(pid).u32(1).u32(41);
+        let payload = Writer::default()
+            .bytes(&[9; 4])
+            .buffer(internal)
+            .buffer(&crypto::seal(session_key, &check.0));
+        let mut secure = Server::new(Service::Secure, config);
+        let replies = secure.handle(peer(), &packet(TYPE_CONNECT, 1, payload.0), [0; 4]);
+        let reply = Packet::parse(&replies[0]).unwrap();
+        assert_eq!(reply.body[4..], Writer::default().u32(4).u32(42).0);
+
+        let call = Writer::default()
+            .u8(PROTOCOL_SECURE | 0x80)
+            .u32(1)
+            .u32(1)
+            .u32(1)
+            .string("prudp:/address=10.0.0.1;port=1");
+        let mut body = vec![0];
+        body.extend(pack(&Writer::default().buffer(&call.0).0));
+        let replies = secure.handle(peer(), &packet(TYPE_DATA, 2, body), [0; 4]);
+        assert_eq!(response_data(&replies[1])[..4], RESULT_OK.to_le_bytes());
     }
 
     #[test]
-    fn ignores_acks_and_truncated_connects() {
-        assert_eq!(respond(&packet(TYPE_SYN, FLAG_ACK, &[0; 4]), [0; 4]), None);
-        assert_eq!(
-            respond(&packet(TYPE_CONNECT, FLAG_NEED_ACK, &[]), [0; 4]),
-            None
-        );
+    fn long_messages_are_split_and_resent_until_acknowledged() {
+        let mut server = Server::new(Service::Authentication, config());
+        server.handle(peer(), &packet(TYPE_CONNECT, 1, vec![9; 4]), [0; 4]);
+        let connection = server.connections.values_mut().next().unwrap();
+        let datagrams = connection.send(&[5; MAX_FRAGMENT + 1]);
+        let packets: Vec<Packet> = datagrams
+            .iter()
+            .map(|d| Packet::parse(d).unwrap())
+            .collect();
+        assert_eq!(packets.len(), 2);
+        assert!(packets.iter().all(|p| p.kind == TYPE_DATA));
+        assert_eq!((packets[0].body[0], packets[1].body[0]), (1, 0));
+
+        let ack = Packet {
+            flags: FLAG_ACK,
+            ..packet(TYPE_DATA, packets[0].sequence, vec![1])
+        };
+        server.handle(peer(), &ack, [0; 4]);
+        let resent = server.tick(Instant::now() + RESEND_AFTER);
+        assert_eq!(resent, [(peer(), datagrams[1].clone())]);
+
+        server.tick(Instant::now() + IDLE_DROP);
+        assert!(server.connections.is_empty());
+    }
+
+    #[test]
+    fn rejects_forged_tickets_and_short_input() {
+        let mut secure = Server::new(Service::Secure, config());
+        for body in [vec![], vec![9; 4], vec![9; 80]] {
+            assert!(secure
+                .handle(peer(), &packet(TYPE_CONNECT, 1, body), [0; 4])
+                .is_empty());
+        }
+        assert!(secure
+            .handle(peer(), &packet(TYPE_DATA, 2, vec![0, 1, 2]), [0; 4])
+            .is_empty());
     }
 }

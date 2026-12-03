@@ -11,8 +11,12 @@ const CHECKSUM_KEY: u8 = 0xd2;
 
 pub const TYPE_SYN: u8 = 0;
 pub const TYPE_CONNECT: u8 = 1;
+pub const TYPE_DATA: u8 = 2;
+pub const TYPE_DISCONNECT: u8 = 3;
+pub const TYPE_PING: u8 = 4;
 
 pub const FLAG_ACK: u8 = 0x1;
+pub const FLAG_RELIABLE: u8 = 0x2;
 pub const FLAG_NEED_ACK: u8 = 0x4;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,7 +87,7 @@ impl Packet {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     pub(crate) fn hex(s: &str) -> Vec<u8> {

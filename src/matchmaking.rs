@@ -1,0 +1,604 @@
+//! Gatherings (the game's lobbies), kept in memory.
+//!
+//! The method numbers and formats follow Back on Air's replacement server,
+//! <https://github.com/xenophobentx/back-on-air> (`tools/online/rdvd/matchmaking.py`,
+//! MIT, Copyright (c) 2026 xenophobentx). Invitations follow the usual Quazal method
+//! numbers and structure instead, as that server has none. They and the
+//! notification layout are unverified.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use crate::rmc::{Reader, Writer};
+
+/// RendezVous::InvalidGID and RendezVous::SessionFull
+const ERROR_ACCESS_DENIED: u32 = 0x8001_0006;
+const ERROR_INVALID_GID: u32 = 0x8003_006d;
+const ERROR_SESSION_FULL: u32 = 0x8003_00c8;
+
+/// Notification types.
+const NOTIFY_JOIN: u32 = 3001;
+const NOTIFY_LEAVE: u32 = 3002;
+const NOTIFY_GONE: u32 = 109_000;
+
+const MAX_GATHERINGS: usize = 256;
+const MAX_TAIL: usize = 256;
+const MAX_RESULTS: u32 = 20;
+
+#[derive(Debug, Clone)]
+struct Gathering {
+    kind: String,
+    /// ID, owner PID and host PID.
+    id: u32,
+    owner: u32,
+    host: u32,
+    min: u16,
+    max: u16,
+    /// Participation policy, policy argument, flags and state.
+    settings: [u32; 4],
+    description: String,
+    /// Type specific data, which the server need not understand.
+    tail: Vec<u8>,
+    participants: Vec<u32>,
+}
+
+impl Gathering {
+    /// Reads an `AnyDataHolder`: class name, length, then the same data again
+    /// as a buffer.
+    fn read(reader: &mut Reader) -> Option<Self> {
+        let kind = reader.string()?;
+        reader.u32()?;
+        let mut body = Reader(reader.buffer()?);
+        let gathering = Gathering {
+            kind,
+            id: body.u32()?,
+            owner: body.u32()?,
+            host: body.u32()?,
+            min: body.u16()?,
+            max: body.u16()?,
+            settings: [body.u32()?, body.u32()?, body.u32()?, body.u32()?],
+            description: body.string()?,
+            tail: body.0.to_vec(),
+            participants: Vec::new(),
+        };
+        let reasonable = gathering.kind.len() <= 32
+            && gathering.description.len() <= 256
+            && gathering.tail.len() <= MAX_TAIL;
+        reasonable.then_some(gathering)
+    }
+
+    fn write(&self, writer: Writer) -> Writer {
+        let mut body = Writer::default()
+            .u32(self.id)
+            .u32(self.owner)
+            .u32(self.host)
+            .u16(self.min)
+            .u16(self.max);
+        for setting in self.settings {
+            body = body.u32(setting);
+        }
+        let body = body.string(&self.description).bytes(&self.tail).0;
+        writer
+            .string(&self.kind)
+            .u32(body.len() as u32 + 4)
+            .buffer(&body)
+    }
+}
+
+/// Adds who the station belongs to, which the game needs when joining.
+fn tag_url(url: &str, pid: u32) -> String {
+    let kept: Vec<&str> = url
+        .split(';')
+        .filter(|part| !part.starts_with("PID=") && !part.starts_with("RVCID="))
+        .collect();
+    format!("{};PID={pid};RVCID={pid}", kept.join(";"))
+}
+
+/// The address and port of a station URL.
+fn endpoint(url: &str) -> Option<(&str, &str)> {
+    let field = |name| {
+        url.split([':', ';'])
+            .find_map(|part| part.strip_prefix(name))
+            .map(|value| value.trim_start_matches('/'))
+    };
+    Some((field("/address=")?, field("port=")?))
+}
+
+fn boolean(value: bool) -> Vec<u8> {
+    vec![u8::from(value)]
+}
+
+/// Something to tell a player about a gathering.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Notice {
+    pub to: u32,
+    pub source: u32,
+    pub kind: u32,
+    pub parameters: [u32; 2],
+    pub text: String,
+}
+
+/// A pending invitation into a gathering.
+struct Invitation {
+    gathering: u32,
+    guest: u32,
+    message: String,
+}
+
+const MAX_INVITATIONS: usize = 1024;
+
+fn invitation_list<'a>(invitations: impl Iterator<Item = &'a Invitation>) -> Vec<u8> {
+    let found: Vec<&Invitation> = invitations.take(MAX_RESULTS as usize).collect();
+    found
+        .iter()
+        .fold(Writer::default().u32(found.len() as u32), |w, i| {
+            w.u32(i.gathering).u32(i.guest).string(&i.message)
+        })
+        .0
+}
+
+fn read_pids(reader: &mut Reader) -> Option<Vec<u32>> {
+    let count = reader.u32()?.min(16);
+    (0..count).map(|_| reader.u32()).collect()
+}
+
+#[derive(Default)]
+pub struct Matchmaking {
+    invitations: Vec<Invitation>,
+    names: HashMap<u32, String>,
+    /// Who accepted whom, stored both ways.
+    friendships: HashSet<(u32, u32)>,
+    notices: Vec<Notice>,
+    gatherings: BTreeMap<u32, Gathering>,
+    last_id: u32,
+    stations: HashMap<u32, Vec<String>>,
+}
+
+impl Matchmaking {
+    /// Remembers where a player can be reached, from `Register`.
+    pub fn register_stations(&mut self, pid: u32, urls: Vec<String>) {
+        self.stations.insert(pid, urls);
+    }
+
+    /// For NAT traversal: `pid` wants these stations to probe it. Returns the
+    /// URL they should probe and who they are.
+    pub fn probe(&self, pid: u32, targets: &[String]) -> Option<(String, Vec<u32>)> {
+        let own = tag_url(self.stations.get(&pid)?.first()?, pid);
+        let wanted: Vec<_> = targets.iter().filter_map(|url| endpoint(url)).collect();
+        let found = self
+            .stations
+            .iter()
+            .filter(|&(&other, urls)| {
+                other != pid
+                    && urls
+                        .iter()
+                        .filter_map(|url| endpoint(url))
+                        .any(|e| wanted.contains(&e))
+            })
+            .map(|(&other, _)| other)
+            .collect();
+        Some((own, found))
+    }
+
+    pub fn set_name(&mut self, pid: u32, name: String) {
+        self.names.insert(pid, name);
+    }
+
+    /// AcceptFriendship.
+    pub fn accept_friend(&mut self, pid: u32, other: u32) -> bool {
+        let known = pid != other && self.names.contains_key(&other);
+        if known {
+            self.friendships.insert((pid, other));
+            self.friendships.insert((other, pid));
+        }
+        known
+    }
+
+    /// The friends list: for now everybody else who is signed in. Asked for
+    /// pending requests (type 2), those already accepted are left out, as the
+    /// game accepts whatever it is given there. The layout
+    /// (PID, name, relationship, details, status) is that of
+    /// <https://github.com/michal-kapala/acb-rdv> (MIT) and unverified here.
+    pub fn friends_of(&self, pid: u32, relationship: u8) -> Vec<u8> {
+        let mut others: Vec<(u32, &String)> = self
+            .stations
+            .keys()
+            .filter(|&&other| {
+                other != pid && (relationship != 2 || !self.friendships.contains(&(pid, other)))
+            })
+            .filter_map(|&other| Some((other, self.names.get(&other)?)))
+            .collect();
+        others.sort_unstable();
+        others
+            .iter()
+            .fold(
+                Writer::default().u32(others.len() as u32),
+                |w, &(other, name)| {
+                    w.u32(other)
+                        .string(name)
+                        .u8(relationship)
+                        .u32(0)
+                        .string("Online")
+                },
+            )
+            .0
+    }
+
+    /// Where others can reach a player, if they are connected.
+    pub fn stations_of(&self, pid: u32) -> Option<Vec<String>> {
+        let urls = self.stations.get(&pid)?;
+        Some(urls.iter().map(|url| tag_url(url, pid)).collect())
+    }
+
+    pub fn take_notices(&mut self) -> Vec<Notice> {
+        std::mem::take(&mut self.notices)
+    }
+
+    fn notify(&mut self, to: u32, source: u32, kind: u32, parameters: [u32; 2], text: &str) {
+        self.notices.push(Notice {
+            to,
+            source,
+            kind,
+            parameters,
+            text: text.to_string(),
+        });
+    }
+
+    /// Removes a gathering and tells those who had joined it.
+    fn remove(&mut self, id: u32) {
+        let Some(gathering) = self.gatherings.remove(&id) else {
+            return;
+        };
+        self.invitations.retain(|i| i.gathering != id);
+        for pid in gathering.participants {
+            if pid != gathering.owner {
+                self.notify(pid, gathering.owner, NOTIFY_GONE, [id, 0], "");
+            }
+        }
+    }
+
+    fn remove_owned_by(&mut self, pid: u32) {
+        let owned: Vec<u32> = self
+            .gatherings
+            .values()
+            .filter(|g| g.owner == pid)
+            .map(|g| g.id)
+            .collect();
+        for id in owned {
+            self.remove(id);
+        }
+    }
+
+    /// Adds a participant, telling the owner.
+    fn join(&mut self, pid: u32, id: u32, message: &str) -> Result<(), u32> {
+        let gathering = self.gatherings.get_mut(&id).ok_or(ERROR_INVALID_GID)?;
+        if gathering.participants.contains(&pid) {
+            return Ok(());
+        }
+        let full = gathering.participants.len() >= usize::from(gathering.max);
+        if gathering.max != 0 && full {
+            return Err(ERROR_SESSION_FULL);
+        }
+        gathering.participants.push(pid);
+        let owner = gathering.owner;
+        if owner != pid {
+            self.notify(owner, pid, NOTIFY_JOIN, [id, pid], message);
+        }
+        Ok(())
+    }
+
+    /// Ends a participation, telling the owner. False if there was none.
+    fn leave(&mut self, pid: u32, id: u32) -> bool {
+        let Some(gathering) = self.gatherings.get_mut(&id) else {
+            return false;
+        };
+        let before = gathering.participants.len();
+        gathering.participants.retain(|&p| p != pid);
+        let left = gathering.participants.len() != before;
+        let owner = gathering.owner;
+        if left && owner != pid {
+            self.notify(owner, pid, NOTIFY_LEAVE, [id, pid], "");
+        }
+        left
+    }
+
+    /// A player left: their gatherings go and their participations end.
+    pub fn player_gone(&mut self, pid: u32) {
+        self.stations.remove(&pid);
+        self.invitations.retain(|i| i.guest != pid);
+        self.remove_owned_by(pid);
+        for id in self.gatherings.keys().copied().collect::<Vec<_>>() {
+            self.leave(pid, id);
+        }
+    }
+
+    /// Whether the player shares a gathering with somebody else.
+    pub fn in_game(&self, pid: u32) -> bool {
+        self.gatherings
+            .values()
+            .any(|g| g.participants.len() > 1 && g.participants.contains(&pid))
+    }
+
+    fn list(&self, offset: u32, size: u32, wanted: impl Fn(&Gathering) -> bool) -> Vec<u8> {
+        let found: Vec<&Gathering> = self
+            .gatherings
+            .values()
+            .filter(|g| wanted(g))
+            .skip(offset as usize)
+            .take(size.min(MAX_RESULTS) as usize)
+            .collect();
+        found
+            .iter()
+            .fold(Writer::default().u32(found.len() as u32), |w, g| g.write(w))
+            .0
+    }
+
+    /// Answers a MatchMaking call by `pid`: the response data or an error code.
+    /// `None` if the method is unknown or the parameters are malformed.
+    pub fn call(
+        &mut self,
+        pid: u32,
+        method: u32,
+        parameters: &[u8],
+    ) -> Option<Result<Vec<u8>, u32>> {
+        let mut reader = Reader(parameters);
+        let data = match method {
+            // RegisterGathering
+            1 => {
+                let mut gathering = Gathering::read(&mut reader)?;
+                self.remove_owned_by(pid);
+                if self.gatherings.len() >= MAX_GATHERINGS {
+                    return Some(Err(ERROR_ACCESS_DENIED));
+                }
+                self.last_id += 1;
+                (gathering.id, gathering.owner, gathering.host) = (self.last_id, pid, pid);
+                self.gatherings.insert(self.last_id, gathering);
+                Writer::default().u32(self.last_id).0
+            }
+            // UnregisterGathering
+            2 => {
+                let id = reader.u32()?;
+                let owned = self.gatherings.get(&id).is_some_and(|g| g.owner == pid);
+                if owned {
+                    self.remove(id);
+                }
+                boolean(owned)
+            }
+            // UpdateGathering
+            4 => {
+                let new = Gathering::read(&mut reader)?;
+                match self.gatherings.get_mut(&new.id) {
+                    Some(old) if old.owner == pid && old.kind == new.kind => {
+                        *old = Gathering {
+                            owner: old.owner,
+                            host: old.host,
+                            participants: std::mem::take(&mut old.participants),
+                            ..new
+                        };
+                        boolean(true)
+                    }
+                    // Joiners send it back unchanged after joining.
+                    Some(old) => boolean(old.participants.contains(&pid)),
+                    None => boolean(false),
+                }
+            }
+            // Invite: only those already in the gathering, or its owner, may.
+            5 => {
+                let id = reader.u32()?;
+                let guests = read_pids(&mut reader)?;
+                let message = reader.string().unwrap_or_default();
+                let Some(gathering) = self.gatherings.get(&id) else {
+                    return Some(Err(ERROR_INVALID_GID));
+                };
+                let allowed = gathering.owner == pid || gathering.participants.contains(&pid);
+                if allowed && message.len() <= 256 {
+                    for guest in guests {
+                        self.invitations
+                            .retain(|i| (i.gathering, i.guest) != (id, guest));
+                        let online = self.stations.contains_key(&guest);
+                        if online && self.invitations.len() < MAX_INVITATIONS {
+                            self.invitations.push(Invitation {
+                                gathering: id,
+                                guest,
+                                message: message.clone(),
+                            });
+                        }
+                    }
+                }
+                boolean(allowed)
+            }
+            // AcceptInvitation joins: the game sends no Participate after it.
+            // DeclineInvitation only forgets the invitation.
+            6 | 7 => {
+                let id = reader.u32()?;
+                let message = reader.string().unwrap_or_default();
+                let before = self.invitations.len();
+                self.invitations
+                    .retain(|i| (i.gathering, i.guest) != (id, pid));
+                let invited = self.invitations.len() != before;
+                if invited && method == 6 {
+                    if let Err(code) = self.join(pid, id, &message) {
+                        return Some(Err(code));
+                    }
+                }
+                boolean(invited)
+            }
+            // CancelInvitation
+            8 => {
+                let id = reader.u32()?;
+                let guests = read_pids(&mut reader)?;
+                let owned = self.gatherings.get(&id).is_some_and(|g| g.owner == pid);
+                if owned {
+                    self.invitations
+                        .retain(|i| i.gathering != id || !guests.contains(&i.guest));
+                }
+                boolean(owned)
+            }
+            // GetInvitationsSent
+            9 => {
+                let id = reader.u32()?;
+                let owned = self.gatherings.get(&id).is_some_and(|g| g.owner == pid);
+                invitation_list(
+                    self.invitations
+                        .iter()
+                        .filter(|i| owned && i.gathering == id),
+                )
+            }
+            // GetInvitationsReceived
+            10 => invitation_list(self.invitations.iter().filter(|i| i.guest == pid)),
+            // Participate
+            11 => {
+                let id = reader.u32()?;
+                let message = reader.string().unwrap_or_default();
+                if let Err(code) = self.join(pid, id, &message) {
+                    return Some(Err(code));
+                }
+                boolean(true)
+            }
+            // CancelParticipation
+            12 => {
+                let id = reader.u32()?;
+                boolean(self.leave(pid, id))
+            }
+            // GetParticipantsURLs: those who joined before the caller, host
+            // first, then always the caller's own. The game stops reading at
+            // its own PID, and crashes if it is missing.
+            16 => {
+                let Some(gathering) = self.gatherings.get(&reader.u32()?) else {
+                    return Some(Err(ERROR_INVALID_GID));
+                };
+                let mut earlier: Vec<u32> = gathering.participants.clone();
+                earlier.sort_by_key(|&p| p != gathering.host);
+                if let Some(own) = earlier.iter().position(|&p| p == pid) {
+                    earlier.truncate(own);
+                }
+                earlier.push(pid);
+                let urls: Vec<String> = earlier
+                    .iter()
+                    .flat_map(|p| self.stations.get(p).into_iter().flatten().map(|u| (u, *p)))
+                    .map(|(url, p)| tag_url(url, p))
+                    .collect();
+                urls.iter()
+                    .fold(Writer::default().u32(urls.len() as u32), |w, url| {
+                        w.string(url)
+                    })
+                    .0
+            }
+            // FindByType
+            17 => {
+                let kind = reader.string()?;
+                self.list(reader.u32()?, reader.u32()?, |g| g.kind == kind)
+            }
+            // FindByDescription
+            18 => {
+                let text = reader.string()?;
+                self.list(reader.u32()?, reader.u32()?, |g| g.description == text)
+            }
+            // FindBySingleID
+            21 => {
+                let Some(gathering) = self.gatherings.get(&reader.u32()?) else {
+                    return Some(Err(ERROR_INVALID_GID));
+                };
+                gathering.write(Writer::default().u8(1)).0
+            }
+            // LaunchSession
+            26 => {
+                let id = reader.u32()?;
+                boolean(self.gatherings.get(&id).is_some_and(|g| g.owner == pid))
+            }
+            // SetState
+            30 => {
+                let (id, state) = (reader.u32()?, reader.u32()?);
+                match self.gatherings.get_mut(&id).filter(|g| g.owner == pid) {
+                    Some(gathering) => {
+                        gathering.settings[3] = state;
+                        boolean(true)
+                    }
+                    None => boolean(false),
+                }
+            }
+            _ => return None,
+        };
+        Some(Ok(data))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The game's own RegisterGathering parameters.
+    const REGISTER: &str = "0f0041545647616d6553657373696f6e00590000005500000000000000000000000000000002000800010000000000000000000000000000000b0057656e74546865466f780001000000000000000000000000000000000000000000000001000000000000000000000000000000";
+
+    #[test]
+    fn an_invitation_reaches_its_guest_until_answered() {
+        let register = crate::prudp::tests::hex(REGISTER);
+        let mut lobby = Matchmaking::default();
+        lobby.register_stations(1001, Vec::new());
+        let id = lobby.call(1000, 1, &register).unwrap().unwrap();
+
+        let invite = Writer::default().bytes(&id).u32(1).u32(1001).string("hi");
+        assert_eq!(lobby.call(1002, 5, &invite.0).unwrap().unwrap(), [0]);
+        assert_eq!(lobby.call(1000, 5, &invite.0).unwrap().unwrap(), [1]);
+
+        let received = lobby.call(1001, 10, &[]).unwrap().unwrap();
+        let expected = Writer::default().u32(1).bytes(&id).u32(1001).string("hi");
+        assert_eq!(received, expected.0);
+
+        lobby.set_name(1001, "Guest".into());
+        let friends = lobby.friends_of(1000, 2);
+        let expected = Writer::default().u32(1).u32(1001).string("Guest");
+        assert_eq!(friends, expected.u8(2).u32(0).string("Online").0);
+
+        assert!(lobby.accept_friend(1000, 1001));
+        assert_eq!(lobby.friends_of(1000, 2), [0; 4]);
+        assert_eq!(lobby.friends_of(1000, 1)[..4], 1u32.to_le_bytes());
+
+        assert_eq!(lobby.call(1001, 6, &id).unwrap().unwrap(), [1]);
+        assert!(lobby.gatherings[&1].participants.contains(&1001));
+        assert_eq!(lobby.call(1001, 10, &[]).unwrap().unwrap(), [0; 4]);
+    }
+
+    #[test]
+    fn a_hosted_lobby_is_found_and_joined() {
+        let register = crate::prudp::tests::hex(REGISTER);
+        let mut lobby = Matchmaking::default();
+        lobby.register_stations(1000, vec!["prudp:/address=10.0.0.1;port=1".into()]);
+        lobby.register_stations(1001, vec!["prudp:/address=10.0.0.2;port=2".into()]);
+
+        let id = lobby.call(1000, 1, &register).unwrap().unwrap();
+        assert_eq!(id, 1u32.to_le_bytes());
+        assert_eq!(lobby.call(1000, 11, &id).unwrap().unwrap(), [1]);
+
+        let find = Writer::default().string("ATVGameSession").u32(0).u32(20);
+        let found = lobby.call(1001, 17, &find.0).unwrap().unwrap();
+        let mut found = Reader(&found);
+        assert_eq!(found.u32(), Some(1));
+        let gathering = Gathering::read(&mut found).unwrap();
+        assert_eq!((gathering.id, gathering.owner), (1, 1000));
+        assert_eq!((gathering.min, gathering.max), (2, 8));
+        // Writing it back gives what the game sent, apart from the IDs.
+        let written = gathering.write(Writer::default()).0;
+        assert_eq!(written.len(), register.len());
+
+        lobby.call(1001, 11, &id).unwrap().unwrap();
+        let urls = lobby.call(1001, 16, &id).unwrap().unwrap();
+        let mut urls = Reader(&urls);
+        assert_eq!(urls.u32(), Some(2));
+        assert!(urls.string().unwrap().ends_with("PID=1000;RVCID=1000"));
+        assert!(urls.string().unwrap().ends_with("PID=1001;RVCID=1001"));
+
+        let (own, targets) = lobby
+            .probe(1001, &["prudp:/address=10.0.0.1;port=1;sid=15".into()])
+            .unwrap();
+        assert!(own.starts_with("prudp:/address=10.0.0.2;port=2;PID=1001"));
+        assert_eq!(targets, [1000]);
+
+        let notices = lobby.take_notices();
+        assert_eq!(notices.len(), 1);
+        assert_eq!((notices[0].to, notices[0].kind), (1000, NOTIFY_JOIN));
+
+        lobby.player_gone(1000);
+        assert_eq!(lobby.call(1001, 11, &id), Some(Err(ERROR_INVALID_GID)));
+        assert_eq!(lobby.call(1001, 1, &[1, 2]), None);
+    }
+}
