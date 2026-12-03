@@ -798,7 +798,7 @@ mod tests {
 
     #[test]
     fn a_block_stops_friends_and_invitations_only() {
-        let register = crate::prudp::tests::hex(REGISTER);
+        let register = crate::prudp::hex(REGISTER);
         let mut lobby = Matchmaking::default();
         for pid in [1000, 1001] {
             lobby.register_stations(pid, Vec::new());
@@ -830,7 +830,7 @@ mod tests {
 
     #[test]
     fn an_invitation_reaches_its_guest_until_answered() {
-        let register = crate::prudp::tests::hex(REGISTER);
+        let register = crate::prudp::hex(REGISTER);
         let mut lobby = Matchmaking::default();
         lobby.register_stations(1001, Vec::new());
         let id = lobby.call(1000, 1, &register).unwrap().unwrap();
@@ -859,7 +859,7 @@ mod tests {
 
     #[test]
     fn a_hosted_lobby_is_found_and_joined() {
-        let register = crate::prudp::tests::hex(REGISTER);
+        let register = crate::prudp::hex(REGISTER);
         let mut lobby = Matchmaking::default();
         lobby.register_stations(1000, vec!["prudp:/address=10.0.0.1;port=1".into()]);
         lobby.register_stations(1001, vec!["prudp:/address=10.0.0.2;port=2".into()]);

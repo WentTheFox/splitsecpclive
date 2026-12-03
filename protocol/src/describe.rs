@@ -192,7 +192,7 @@ mod tests {
 
     #[test]
     fn names_what_the_game_sends() {
-        let syn = crate::prudp::tests::hex("3f3120000000000000000000000062");
+        let syn = crate::prudp::hex("3f3120000000000000000000000062");
         assert_eq!(datagram(&syn), Some(Seen::Known("connecting".into())));
         assert!(matches!(datagram(&[1, 2, 3]), Some(Seen::Unknown(_))));
         assert_eq!(call(0x14, 7), Some("removing a friend"));

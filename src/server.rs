@@ -1541,7 +1541,7 @@ impl SavedState {
 mod tests {
     use super::*;
     use crate::crypto::derive_key;
-    use crate::prudp::tests::hex as unhex;
+    use crate::prudp::hex as unhex;
 
     struct OneAccount;
 

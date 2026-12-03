@@ -1,22 +1,20 @@
 #[macro_use]
-mod logging;
+extern crate splitsecpclive_protocol;
 
 mod accounts;
 mod api;
-mod crypto;
-mod describe;
 mod limits;
 mod matchmaking;
 mod metrics;
 mod migrate;
-mod prudp;
 mod raceprotocol;
 mod racetunnel;
-mod relay;
-mod rmc;
 mod server;
 mod stats;
 mod tunnel;
+
+// The protocol code lives in `protocol/` and is shared with the tray app.
+pub use splitsecpclive_protocol::{crypto, describe, is_transient, prudp, relay, rmc};
 
 use std::io;
 use std::process::ExitCode;
@@ -43,17 +41,7 @@ Environment:
   SPLITSECPC_LOG       error, warn, info or debug (default: warn; debug in
                        debug builds)";
 
-/// UDP sockets report ICMP errors from earlier sends on receive (notably on
-/// Windows), which must not take the whole process down.
-fn is_transient(error: &io::Error) -> bool {
-    matches!(
-        error.kind(),
-        io::ErrorKind::ConnectionReset
-            | io::ErrorKind::ConnectionRefused
-            | io::ErrorKind::Interrupted
-    )
-}
-
+/// Parses a hex string, as used by the captures and the tests.
 fn hex(data: &[u8]) -> String {
     data.iter().map(|b| format!("{b:02x}")).collect()
 }

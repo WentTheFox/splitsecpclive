@@ -1162,14 +1162,21 @@ dependencies = [
 name = "splitsecpclive-desktop"
 version = "0.3.0"
 dependencies = [
- "getrandom 0.3.4",
- "hmac",
  "ksni",
- "md-5",
- "miniz_oxide 0.9.1",
+ "splitsecpclive-protocol",
  "tray-icon",
  "windows-sys 0.59.0",
  "winresource",
+]
+
+[[package]]
+name = "splitsecpclive-protocol"
+version = "0.1.0"
+dependencies = [
+ "getrandom 0.3.4",
+ "hmac",
+ "md-5",
+ "miniz_oxide 0.9.1",
 ]
 
 [[package]]

@@ -5,23 +5,9 @@
 #![windows_subsystem = "windows"]
 
 #[macro_use]
-#[allow(unused_macros)]
-#[path = "../../src/logging.rs"]
-mod logging;
+extern crate splitsecpclive_protocol;
 
-#[allow(dead_code)]
-#[path = "../../src/crypto.rs"]
-mod crypto;
-#[path = "../../src/describe.rs"]
-mod describe;
-#[allow(dead_code)]
-#[path = "../../src/prudp.rs"]
-mod prudp;
-#[path = "../../src/relay.rs"]
-mod relay;
-#[allow(dead_code)]
-#[path = "../../src/rmc.rs"]
-mod rmc;
+use splitsecpclive_protocol::{logging, relay};
 
 mod install;
 mod settings;
@@ -41,17 +27,8 @@ const LISTEN: &str = "127.0.0.1:31120";
 const RETRY: Duration = Duration::from_secs(10);
 const PROBE: Duration = Duration::from_secs(30);
 
-/// A copy of the game's own first packet (`prudp.rs`), which any server answers.
+/// A copy of the game's own first packet (`prudp.rs` in the protocol crate), which any server answers.
 const SYN: [u8; 15] = [0x3f, 0x31, 0x20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x62];
-
-fn is_transient(error: &io::Error) -> bool {
-    matches!(
-        error.kind(),
-        io::ErrorKind::ConnectionReset
-            | io::ErrorKind::ConnectionRefused
-            | io::ErrorKind::Interrupted
-    )
-}
 
 /// What the tray shows.
 pub type Status = Arc<Mutex<String>>;

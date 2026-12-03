@@ -7,6 +7,7 @@ FROM rust:1-trixie AS server-build
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY src src
+COPY protocol protocol
 COPY migrations migrations
 # Shown in the build_info metric.
 ARG SPLITSECPC_COMMIT=unknown

@@ -76,6 +76,7 @@ pub fn write(level: Level, message: std::fmt::Arguments) {
 }
 
 /// The message is only formatted if it is shown.
+#[macro_export]
 macro_rules! log_error {
     ($($message:tt)*) => {
         if $crate::logging::enabled($crate::logging::Level::Error) {
@@ -83,6 +84,7 @@ macro_rules! log_error {
         }
     };
 }
+#[macro_export]
 macro_rules! log_warn {
     ($($message:tt)*) => {
         if $crate::logging::enabled($crate::logging::Level::Warn) {
@@ -90,6 +92,7 @@ macro_rules! log_warn {
         }
     };
 }
+#[macro_export]
 macro_rules! log_info {
     ($($message:tt)*) => {
         if $crate::logging::enabled($crate::logging::Level::Info) {
@@ -97,6 +100,7 @@ macro_rules! log_info {
         }
     };
 }
+#[macro_export]
 macro_rules! log_debug {
     ($($message:tt)*) => {
         if $crate::logging::enabled($crate::logging::Level::Debug) {

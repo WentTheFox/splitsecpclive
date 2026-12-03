@@ -3,4 +3,5 @@
 !Cargo.lock
 !LICENSE
 !src
+!protocol
 !migrations
