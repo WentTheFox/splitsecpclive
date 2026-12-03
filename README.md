@@ -67,7 +67,7 @@ cargo run -- migrate
 
 In containers, `web/Dockerfile` builds one image for both: it serves the web app on port 8000 (health check at `/up`), and runs the migrations when given `migrate --force`. The root `Dockerfile` builds the game server.
 
-On the web app (`/register`), players can make a website account, create game accounts and get new game passwords, and link an account made from inside the game by entering its game password, and unblock players their game accounts blocked. Password reset emails need `MAIL_MAILER=smtp` with `MAIL_HOST`, `MAIL_PORT` and `MAIL_ENCRYPTION` (`starttls`, `tls` or `none`; no authentication), and a queue worker (`queue:work`). 2FA and passkeys are planned.
+On the web app (`/register`), players can make a website account, create game accounts and get new game passwords, and link an account made from inside the game by entering its game password, or one made by Back on Air with its key file and SteamID64 (the file is read in the browser only; linking Steam through its OpenID sign-in fills the ID in, and needs `APP_URL` to be the public address), and unblock players their game accounts blocked. Password reset emails need `MAIL_MAILER=smtp` with `MAIL_HOST`, `MAIL_PORT` and `MAIL_ENCRYPTION` (`starttls`, `tls` or `none`; no authentication), and a queue worker (`queue:work`). 2FA and passkeys are planned.
 
 ```sh
 splitsecpclive account YourName

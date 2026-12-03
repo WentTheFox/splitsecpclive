@@ -10,6 +10,9 @@ pub struct User {
     pub id: u64,
     pub name: String,
     pub email: String,
+    /// Proven by signing in with Steam.
+    #[serde(rename = "steamId")]
+    pub steam_id: Option<String>,
     pub email_verified_at: Option<Timestamp>,
     #[serde(skip)]
     pub password: PasswordHash,

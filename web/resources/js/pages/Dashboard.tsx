@@ -1,5 +1,6 @@
 import { Form, Link, usePage } from '@inertiajs/react';
 
+import ClaimByKeyFile from '../components/ClaimByKeyFile';
 import Layout, { Button, Field } from '../components/Layout';
 
 interface Account {
@@ -14,7 +15,13 @@ interface Block {
     blocked: string;
 }
 
-export default function Dashboard({ accounts, blocks }: { accounts: Account[]; blocks: Block[] }) {
+interface Props {
+    accounts: Account[];
+    blocks: Block[];
+    steamId: string | null;
+}
+
+export default function Dashboard({ accounts, blocks, steamId }: Props) {
     const { gamePassword } = usePage<{ gamePassword?: { account: string; password: string } | null }>().props;
 
     return (
@@ -84,6 +91,22 @@ export default function Dashboard({ accounts, blocks }: { accounts: Account[]; b
                     </>
                 )}
             </Form>
+
+            <h2 className="text-lg font-medium">Link a Back on Air account</h2>
+            {steamId ? (
+                <div className="flex items-center justify-between rounded border border-zinc-800 p-3 text-sm">
+                    <span>Steam linked: {steamId}</span>
+                    <Link href="/steam/unlink" method="post" as="button" className="underline">
+                        Unlink
+                    </Link>
+                </div>
+            ) : (
+                // A full page load: it leaves for Steam.
+                <a href="/steam/redirect" className="self-start text-sm underline">
+                    Link your Steam account
+                </a>
+            )}
+            <ClaimByKeyFile key={steamId} steamId={steamId ?? ''} />
 
             <h2 className="text-lg font-medium">Blocked players</h2>
             <p className="text-sm text-zinc-400">

@@ -2,7 +2,7 @@ use laravel::auth::{Authenticate, RedirectIfAuthenticated};
 use laravel::http::middleware::PreventRequestForgery;
 use laravel::prelude::*;
 
-use crate::http::handlers::{auth, dashboard, welcome};
+use crate::http::handlers::{auth, dashboard, steam, welcome};
 
 pub fn routes(route: &mut Router) {
     route.get("/", welcome::show);
@@ -23,8 +23,12 @@ pub fn routes(route: &mut Router) {
         route.get("/dashboard", dashboard::show);
         route.post("/game-accounts", dashboard::create);
         route.post("/game-accounts/claim", dashboard::claim);
+        route.post("/game-accounts/claim-key", dashboard::claim_by_key);
         route.post("/game-accounts/password", dashboard::reset_password);
         route.post("/blocks/lift", dashboard::unblock);
+        route.get("/steam/redirect", steam::redirect);
+        route.get("/steam/callback", steam::callback);
+        route.post("/steam/unlink", steam::unlink);
     });
 
     route

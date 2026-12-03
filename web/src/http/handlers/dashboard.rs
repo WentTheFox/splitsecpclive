@@ -52,6 +52,16 @@ pub struct Claim {
     game_password: String,
 }
 
+/// What the browser derived from a Back on Air key file.
+#[laravel::input]
+#[validate(authenticated)]
+pub struct ClaimKey {
+    #[validate(required, max_length(4))]
+    tag: String,
+    #[validate(required, max_length(24))]
+    password: String,
+}
+
 #[laravel::input]
 #[validate(authenticated)]
 pub struct Reset {
@@ -76,7 +86,10 @@ pub async fn show(user: Authenticated<User>) -> laravel::Result<Page> {
     .select_as::<Block>()
     .await?;
 
-    Ok(inertia::render("Dashboard", props! { accounts, blocks }))
+    Ok(inertia::render(
+        "Dashboard",
+        props! { accounts, blocks, steamId => user.steam_id.clone() },
+    ))
 }
 
 /// Lifts a block one of the user's accounts made. The game server hears of it
@@ -148,19 +161,20 @@ pub async fn create(user: Authenticated<User>, Valid(form): Valid<NewAccount>) -
     Ok(show_password(&username, password))
 }
 
+/// Claiming is guessing a game password, so it is limited per user and address.
+async fn limit_claims(user_id: i64, ip: &str) -> laravel::Result<()> {
+    let limit = Limit::per_minute(5);
+    for key in [format!("claim:user:{user_id}"), format!("claim:ip:{ip}")] {
+        rate_limit::check(&key, limit).await??;
+        rate_limit::hit(&key, limit).await?;
+    }
+    Ok(())
+}
+
 /// Links an account made from inside the game, proven by its game password.
 pub async fn claim(user: Authenticated<User>, claim: ValidRequest<Claim>) -> laravel::Result<Redirect> {
-    // Guessing here is guessing a game password, so limit it per user and address.
-    let limit = Limit::per_minute(5);
     let user_id = user.id as i64;
-    let keys = [
-        format!("claim:user:{user_id}"),
-        format!("claim:ip:{}", claim.request().ip()),
-    ];
-    for key in &keys {
-        rate_limit::check(key, limit).await??;
-        rate_limit::hit(key, limit).await?;
-    }
+    limit_claims(user_id, &claim.request().ip().to_string()).await?;
     if owned(user_id).await? >= MAX_ACCOUNTS {
         invalid!(username => "You already have the most game accounts one user may hold.");
     }
@@ -188,6 +202,39 @@ pub async fn claim(user: Authenticated<User>, claim: ValidRequest<Claim>) -> lar
     }
 
     Ok(redirect!(show).with("status", format!("{username} is now linked to you.")))
+}
+
+/// Links the account Back on Air made: its name ends in the tag (it may have
+/// been renamed since), and its password is the derived one.
+pub async fn claim_by_key(user: Authenticated<User>, claim: ValidRequest<ClaimKey>) -> laravel::Result<Redirect> {
+    let user_id = user.id as i64;
+    limit_claims(user_id, &claim.request().ip().to_string()).await?;
+    if owned(user_id).await? >= MAX_ACCOUNTS {
+        invalid!(tag => "You already have the most game accounts one user may hold.");
+    }
+
+    let tag = claim.tag.clone();
+    // Tags are three of 32 characters, so only a few accounts can share one.
+    let candidates =
+        db::query!("SELECT pid, username FROM accounts WHERE right(username, 4) = {tag} AND user_id IS NULL LIMIT 5")
+            .select_as::<GameAccount>()
+            .await?;
+    for account in candidates {
+        let pid = account.pid;
+        let key = key_for(claim.password.clone(), pid).await?;
+        let linked = db::query!(
+            "UPDATE accounts SET user_id = {user_id}
+             WHERE pid = {pid} AND kerberos_key = {key} AND user_id IS NULL"
+        )
+        .update()
+        .await?;
+        if linked == 1 {
+            let username = account.username;
+            return Ok(redirect!(show).with("status", format!("{username} is now linked to you.")));
+        }
+    }
+
+    invalid!(tag => "No unclaimed game account belongs to that key file and SteamID.");
 }
 
 pub async fn reset_password(user: Authenticated<User>, Valid(form): Valid<Reset>) -> laravel::Result<Redirect> {

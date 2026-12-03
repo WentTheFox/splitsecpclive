@@ -148,3 +148,28 @@ async fn only_the_one_who_blocked_can_lift_it(app: Application) -> laravel::Resu
 
     Ok(())
 }
+
+#[laravel::test]
+async fn a_back_on_air_account_is_found_by_its_tag(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let password = "abcdefghijkmnpqrstuvwxyz";
+    let key = app::game::derive_key(password, 5001).to_vec();
+    db::query!("INSERT INTO accounts (pid, username, kerberos_key) VALUES (5001, 'Renamed-Q7Z', {key})")
+        .insert()
+        .await?;
+
+    app.post("/game-accounts/claim-key")
+        .acting_as(&user)
+        .form([("tag", "-Q7Z"), ("password", "zzzzzzzzzzzzzzzzzzzzzzzz")])
+        .await;
+    assert_eq!(owner_of("Renamed-Q7Z").await?, None);
+
+    app.post("/game-accounts/claim-key")
+        .acting_as(&user)
+        .form([("tag", "-Q7Z"), ("password", password)])
+        .await
+        .assert_redirect_to("/dashboard");
+    assert_eq!(owner_of("Renamed-Q7Z").await?, Some(user.id as i64));
+
+    Ok(())
+}
