@@ -1390,6 +1390,13 @@ pub fn run(listen: &str, database: &str, public_address: &str) -> io::Result<()>
         log_info!("Metrics on http://{address}/metrics");
     }
     let mut matchmaking = Matchmaking::default();
+    if let Ok(names) = std::env::var("SPLITSECPC_LIST_AS_PUBLIC") {
+        matchmaking.list_as_public = names
+            .split(',')
+            .map(|name| name.trim().to_string())
+            .filter(|name| !name.is_empty())
+            .collect();
+    }
     if let Ok(ip) = std::env::var("SPLITSECPC_RACE_TUNNEL") {
         let ip = ip.parse().map_err(|_| {
             io::Error::new(
