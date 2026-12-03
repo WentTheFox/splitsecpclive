@@ -14,18 +14,11 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use crate::{install, settings, Status};
 
-const SIZE: u32 = 32;
+/// `assets/icon.svg` rendered to 64 by 64 pixels of RGBA.
+const ICON: &[u8] = include_bytes!("../assets/icon-64.rgba");
 
-/// A chequered flag, as RGBA.
 fn icon() -> io::Result<Icon> {
-    let data = (0..SIZE * SIZE)
-        .flat_map(|i| {
-            let light = (i % SIZE / 8 + i / SIZE / 8).is_multiple_of(2);
-            let shade = if light { 0xf0 } else { 0x20 };
-            [shade, shade, shade, 0xff]
-        })
-        .collect();
-    Icon::from_rgba(data, SIZE, SIZE).map_err(io::Error::other)
+    Icon::from_rgba(ICON.to_vec(), 64, 64).map_err(io::Error::other)
 }
 
 fn open(path: io::Result<PathBuf>) {

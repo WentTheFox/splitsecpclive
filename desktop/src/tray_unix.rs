@@ -11,24 +11,19 @@ use ksni::MenuItem;
 
 use crate::{install, settings, Status};
 
-const SIZE: i32 = 32;
-
 struct App {
     status: String,
 }
 
-/// A chequered flag, as ARGB.
+/// `assets/icon.svg` rendered to 64 by 64 pixels of RGBA; the protocol wants ARGB.
 fn icon() -> ksni::Icon {
-    let data = (0..SIZE * SIZE)
-        .flat_map(|i| {
-            let light = (i % SIZE / 8 + i / SIZE / 8) % 2 == 0;
-            let shade = if light { 0xf0 } else { 0x20 };
-            [0xff, shade, shade, shade]
-        })
-        .collect();
+    let mut data = include_bytes!("../assets/icon-64.rgba").to_vec();
+    for pixel in data.as_chunks_mut::<4>().0 {
+        pixel.rotate_right(1);
+    }
     ksni::Icon {
-        width: SIZE,
-        height: SIZE,
+        width: 64,
+        height: 64,
         data,
     }
 }

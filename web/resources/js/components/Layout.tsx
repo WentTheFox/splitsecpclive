@@ -1,5 +1,5 @@
 import { Link, usePage } from '@inertiajs/react';
-import { CircleCheck, Flag } from 'lucide-react';
+import { CircleCheck } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { Alert, Button, Card, CardBody, CardTitle, Container, FormFeedback, FormGroup, Input, Label } from 'reactstrap';
 import type { ButtonProps, InputProps } from 'reactstrap';
@@ -13,7 +13,7 @@ export default function Layout({ title, children }: { title: string; children: R
     return (
         <Container tag="main" className="page py-4">
             <Link href="/" className="d-inline-flex align-items-center gap-2 mb-3 text-secondary text-decoration-none">
-                <Flag size={16} aria-hidden />
+                <img src="/favicon.svg" alt="" width={24} height={24} />
                 {name}
             </Link>
             <h1 className="h3 mb-4">{title}</h1>

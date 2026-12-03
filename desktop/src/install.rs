@@ -42,7 +42,7 @@ Type=Application
 Name=splitsecpclive
 Comment=Play Split/Second online
 Exec=\"{program}\"
-Icon=network-workgroup
+Icon=splitsecpclive
 Categories=Game;
 Actions=stop;
 
@@ -56,6 +56,11 @@ Exec=\"{program}\" --stop
 #[cfg(unix)]
 fn menu_entry() -> io::Result<PathBuf> {
     Ok(home("HOME")?.join(".local/share/applications/splitsecpclive.desktop"))
+}
+
+#[cfg(unix)]
+fn icon_file() -> io::Result<PathBuf> {
+    Ok(home("HOME")?.join(".local/share/icons/hicolor/scalable/apps/splitsecpclive.svg"))
 }
 
 #[cfg(unix)]
@@ -88,6 +93,7 @@ pub fn set_start_at_login(on: bool) -> io::Result<()> {
 #[cfg(unix)]
 pub fn install() -> io::Result<()> {
     let program = copy_program()?;
+    write(&icon_file()?, include_str!("../assets/icon.svg"))?;
     write(&menu_entry()?, &desktop_entry(&program))?;
     set_start_at_login(true)
 }
@@ -106,6 +112,7 @@ pub fn uninstall() -> io::Result<()> {
     crate::settings::stop_running()?;
     remove(&login_entry()?)?;
     remove(&menu_entry()?)?;
+    remove(&icon_file()?)?;
     remove(&program()?)
 }
 

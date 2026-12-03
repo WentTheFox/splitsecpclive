@@ -3,6 +3,14 @@
     --bs-body-font-family: 'Instrument Sans', system-ui, sans-serif;
 }
 
+/* Bootstrap's blue is hard to read over the video and its glass cards. */
+[data-bs-theme='dark'] {
+    --bs-link-color: #f8f9fa;
+    --bs-link-color-rgb: 248, 249, 250;
+    --bs-link-hover-color: #fdba74;
+    --bs-link-hover-color-rgb: 253, 186, 116;
+}
+
 .btn-primary {
     --bs-btn-bg: #c2410c;
     --bs-btn-border-color: #c2410c;
@@ -33,7 +41,7 @@
 
 /* Frosted glass over the video. */
 .welcome-glass {
-    --bs-card-bg: rgb(var(--bs-body-bg-rgb) / 55%);
+    --bs-card-bg: rgba(var(--bs-body-bg-rgb), 0.5);
     -webkit-backdrop-filter: blur(14px) saturate(140%);
     backdrop-filter: blur(14px) saturate(140%);
 }

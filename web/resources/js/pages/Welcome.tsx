@@ -19,6 +19,7 @@ export default function Welcome({ signedIn }: { signedIn: boolean }) {
             <div className="position-relative page w-100 px-3 py-3 my-auto">
                 <header className="card welcome-glass text-center mb-3">
                     <div className="card-body px-4">
+                        <img src="/favicon.svg" alt="" width={72} height={72} className="mb-3" />
                         <h1 className="h3 mb-3">{name}</h1>
                         <p>
                             A community-run server that brings back online play for Split/Second, whose original servers
