@@ -1,5 +1,9 @@
+use laravel::auth::Auth;
 use laravel::inertia::{self, Page, props};
 
-pub async fn show() -> Page {
-    inertia::render("Welcome", props! { laravelVersion => laravel::VERSION })
+use crate::models::User;
+
+pub async fn show(auth: Auth<User>) -> laravel::Result<Page> {
+    let signed_in = auth.check().await?;
+    Ok(inertia::render("Welcome", props! { signedIn => signed_in }))
 }

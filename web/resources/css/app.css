@@ -18,17 +18,19 @@
     max-width: 36rem;
 }
 
-.welcome-canvas {
+.welcome-video {
     position: absolute;
     inset: 0;
     width: 100%;
     height: 100%;
+    object-fit: cover;
+    opacity: 0.55;
     pointer-events: none;
 }
 
-.welcome-sky {
-    position: absolute;
-    inset: 0;
-    background: top / cover no-repeat;
-    opacity: 0.2;
+/* Frosted glass over the video. */
+.welcome-glass {
+    --bs-card-bg: rgb(var(--bs-body-bg-rgb) / 55%);
+    -webkit-backdrop-filter: blur(14px) saturate(140%);
+    backdrop-filter: blur(14px) saturate(140%);
 }

@@ -15,6 +15,8 @@ Passkeys, added on the same page, sign in to the website without a password (and
 
 The web app links OpenSSL, so build it on Linux (on Windows, in WSL) with the OpenSSL development package installed.
 
+The landing page video is made from a race recording with `python3 -I web/scripts/landing_video.py RECORDING web/resources/video` (needs ffmpeg).
+
 ## How it works
 
 The game looks for its server at `splitsecpclive.quazal.net`, UDP port `31120`. That name currently resolves to `127.0.0.1` in public DNS, so the game talks to your own machine without being modified. You can answer it there with the server, or run the relay to forward the traffic to a server elsewhere:

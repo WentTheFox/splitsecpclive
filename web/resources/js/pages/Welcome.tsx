@@ -1,82 +1,93 @@
 import { Link, usePage } from '@inertiajs/react';
-import { ChartColumn, LogIn, UserPlus } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { ChartColumn, CircleUser, CodeXml, LogIn, UserPlus } from 'lucide-react';
+import { useEffect, useRef } from 'react';
 
-import laravel from '../../images/laravel.svg';
-import sky from '../../images/sky.webp';
+import poster from '../../video/race-poster.jpg';
+import mp4 from '../../video/race.mp4';
+import webm from '../../video/race.webm';
+import Credit from '../components/Credit';
 import Disclaimer from '../components/Disclaimer';
 
-interface Props {
-    laravelVersion: string;
-}
-
-export default function Welcome({ laravelVersion }: Props) {
+export default function Welcome({ signedIn }: { signedIn: boolean }) {
     const { name } = usePage<{ name: string }>().props;
 
     return (
-        <div className="position-relative d-flex flex-column align-items-center justify-content-center min-vh-100 overflow-hidden bg-white">
-            <Terrain />
+        <div className="position-relative d-flex flex-column align-items-center min-vh-100 overflow-hidden bg-black">
+            <Backdrop />
 
-            <header className="position-relative card text-center m-3">
+            <header className="position-relative card welcome-glass page text-center mx-3 my-auto">
                 <div className="card-body px-4">
                     <h1 className="h3 mb-3">{name}</h1>
+                    <p>
+                        A community-run server that brings back online play for Split/Second, whose original servers
+                        have been shut down. It also provides a relay for races between networks, and you can host your
+                        own.
+                    </p>
                     <nav className="d-flex flex-wrap justify-content-center gap-2">
-                        <Link href="/register" className="btn btn-primary d-inline-flex align-items-center gap-2">
-                            <UserPlus size={16} aria-hidden />
-                            Create an account
-                        </Link>
-                        <Link href="/login" className="btn btn-outline-light d-inline-flex align-items-center gap-2">
-                            <LogIn size={16} aria-hidden />
-                            Sign in
-                        </Link>
+                        {signedIn ? (
+                            <Link href="/dashboard" className="btn btn-primary d-inline-flex align-items-center gap-2">
+                                <CircleUser size={16} aria-hidden />
+                                Account
+                            </Link>
+                        ) : (
+                            <>
+                                <Link
+                                    href="/register"
+                                    className="btn btn-primary d-inline-flex align-items-center gap-2"
+                                >
+                                    <UserPlus size={16} aria-hidden />
+                                    Create an account
+                                </Link>
+                                <Link
+                                    href="/login"
+                                    className="btn btn-outline-light d-inline-flex align-items-center gap-2"
+                                >
+                                    <LogIn size={16} aria-hidden />
+                                    Sign in
+                                </Link>
+                            </>
+                        )}
                     </nav>
-                    <Link href="/statistics" className="d-inline-flex align-items-center gap-2 mt-3">
-                        <ChartColumn size={16} aria-hidden />
-                        Statistics
-                    </Link>
+                    <div className="d-flex flex-wrap justify-content-center gap-4 mt-3">
+                        <Link href="/statistics" className="d-inline-flex align-items-center gap-2">
+                            <ChartColumn size={16} aria-hidden />
+                            Statistics
+                        </Link>
+                        <a
+                            href="https://github.com/WentTheFox/splitsecpclive"
+                            className="d-inline-flex align-items-center gap-2"
+                        >
+                            <CodeXml size={16} aria-hidden />
+                            Project on GitHub
+                        </a>
+                    </div>
                 </div>
             </header>
 
-            <footer className="position-absolute bottom-0 start-0 end-0 d-flex flex-column align-items-center gap-2 p-3 text-center">
-                <Disclaimer className="card px-3 py-2 mb-0" />
-                <img src={laravel} alt="Laravel" title={`Laravel for Rust v${laravelVersion}`} height={24} />
+            <footer className="position-relative align-self-stretch d-flex flex-column align-items-center gap-2 p-3 text-center">
+                <div className="card welcome-glass px-3 py-2">
+                    <Disclaimer className="mb-1" />
+                    <Credit className="mb-0" />
+                </div>
             </footer>
         </div>
     );
 }
 
-/** Draws the WebGPU terrain, keeping the sky image for browsers without WebGPU. */
-function Terrain() {
-    const canvas = useRef<HTMLCanvasElement>(null);
-    const [rendering, setRendering] = useState(false);
+/** A silent loop of a race, still for people who ask for less motion. */
+function Backdrop() {
+    const video = useRef<HTMLVideoElement>(null);
 
     useEffect(() => {
-        let stop: (() => void) | undefined;
-        let cancelled = false;
-
-        import('../welcome/terrain')
-            .then(({ renderTerrain }) => {
-                if (cancelled || !canvas.current) return;
-                return renderTerrain(canvas.current);
-            })
-            .then((dispose) => {
-                if (!dispose) return;
-                if (cancelled) return dispose();
-                stop = dispose;
-                setRendering(true);
-            })
-            .catch(() => undefined);
-
-        return () => {
-            cancelled = true;
-            stop?.();
-        };
+        if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+        // A refused autoplay leaves the poster, which is fine.
+        video.current?.play().catch(() => undefined);
     }, []);
 
     return (
-        <>
-            {!rendering && <div className="welcome-sky" style={{ backgroundImage: `url(${sky})` }} />}
-            <canvas ref={canvas} aria-hidden className="welcome-canvas" />
-        </>
+        <video ref={video} className="welcome-video" poster={poster} muted loop playsInline preload="none" aria-hidden>
+            <source src={webm} type="video/webm" />
+            <source src={mp4} type="video/mp4" />
+        </video>
     );
 }

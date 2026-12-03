@@ -4,6 +4,7 @@ import type { ReactNode } from 'react';
 import { Alert, Button, Card, CardBody, CardTitle, Container, FormFeedback, FormGroup, Input, Label } from 'reactstrap';
 import type { ButtonProps, InputProps } from 'reactstrap';
 
+import Credit from './Credit';
 import Disclaimer from './Disclaimer';
 
 export default function Layout({ title, children }: { title: string; children: ReactNode }) {
@@ -23,7 +24,8 @@ export default function Layout({ title, children }: { title: string; children: R
                 </Alert>
             )}
             {children}
-            <Disclaimer className="border-top mt-4 pt-3 text-secondary" />
+            <Disclaimer className="border-top mt-4 pt-3 mb-2 text-secondary" />
+            <Credit className="text-secondary" />
         </Container>
     );
 }
