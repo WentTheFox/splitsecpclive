@@ -247,12 +247,10 @@ fn forward(socket: UdpSocket, table: Arc<Mutex<Table>>, key: (u32, u32), number:
             now.elapsed(),
         );
         if let Err(error) = result {
-            log_warn!("Race tunnel: sending to {destination} failed: {error}");
+            log_warn!("Race tunnel: sending to PID {target} failed: {error}");
         }
         if packets.is_power_of_two() || packets % 1000 == 0 {
-            log_info!(
-                "Race tunnel: {packets} packets from PID {viewer} ({from}) to PID {target} ({destination})"
-            );
+            log_info!("Race tunnel: {packets} packets from PID {viewer} to PID {target}");
         }
     }
 }

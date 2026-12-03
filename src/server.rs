@@ -68,6 +68,14 @@ const IDLE_DROP: Duration = Duration::from_secs(180);
 const IDLE_DROP_IN_GAME: Duration = Duration::from_secs(1200);
 const IDLE_DROP_AUTHENTICATION: Duration = Duration::from_secs(20);
 
+/// Stands for a player's address in the logs: the same for the same address and
+/// port while the server runs, and not reversible without its random salt.
+pub fn who(address: impl std::fmt::Display) -> String {
+    static SALT: std::sync::LazyLock<[u8; 16]> = std::sync::LazyLock::new(crypto::random);
+    let digest = crypto::seal(&*SALT, address.to_string().as_bytes());
+    format!("client #{}", hex(&digest[digest.len() - 3..]))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Service {
     Authentication,
@@ -241,6 +249,14 @@ fn reply_to(request: &Packet, flags: u8, signature: [u8; 4], body: Vec<u8>) -> P
 }
 
 /// Strips the compression flag from a decrypted payload and inflates it.
+/// The code of an error response.
+fn error_code(response: &[u8]) -> Option<u32> {
+    let mut reader = Reader(response);
+    let mut body = Reader(reader.buffer()?);
+    body.u8()?;
+    (body.u8()? == 0).then(|| body.u32())?
+}
+
 fn unpack(payload: &[u8]) -> Option<Vec<u8>> {
     match payload.split_first()? {
         (0, data) => Some(data.to_vec()),
@@ -289,13 +305,13 @@ impl Server {
                 (TYPE_CONNECT, _) => signature,
                 (_, Some(connection)) => connection.signature,
                 (_, None) => {
-                    log_warn!("DROP packet from {peer}, which is not connected");
+                    log_warn!("DROP packet from {}, which is not connected", who(peer));
                     metrics::dropped("reason=\"unknown_source\"");
                     return Vec::new();
                 }
             };
             if packet.signature != expected {
-                log_warn!("DROP wrongly signed packet from {peer}");
+                log_warn!("DROP wrongly signed packet from {}", who(peer));
                 metrics::dropped("reason=\"bad_signature\"");
                 return Vec::new();
             }
@@ -339,7 +355,7 @@ impl Server {
                 };
                 let reply = reply_to(packet, FLAG_ACK, connection.client_signature, Vec::new());
                 if packet.kind == TYPE_DISCONNECT {
-                    log_info!("{:?}: {peer} disconnected", self.service);
+                    log_info!("{:?}: {} disconnected", self.service, who(peer));
                     metrics::count("splitsecpc_connections_ended_total", "reason=\"closed\"");
                     self.drop_connection(key);
                 }
@@ -499,7 +515,7 @@ impl Server {
                 self.outbox.push((key.0, unacked.datagram.clone()));
             }
             if lost || idle > limit {
-                log_warn!("{:?}: {} timed out", self.service, key.0);
+                log_warn!("{:?}: {} timed out", self.service, who(key.0));
                 metrics::count("splitsecpc_connections_ended_total", "reason=\"timeout\"");
                 dead.push(key);
                 continue;
@@ -546,7 +562,7 @@ impl Server {
                 || from_there >= MAX_PER_ADDRESS
                 || !self.limits.connects.allow(&ip, Instant::now())
             {
-                log_warn!("{:?}: refused CONNECT from {}", self.service, key.0);
+                log_warn!("{:?}: refused CONNECT from {}", self.service, who(key.0));
                 metrics::dropped("reason=\"refused_connect\"");
                 return Vec::new();
             }
@@ -572,11 +588,11 @@ impl Server {
         let mut body = vec![0; 4];
         if self.service == Service::Secure {
             let Some((pid, response)) = self.check_ticket(payload) else {
-                log_warn!("Secure: rejected CONNECT from {}: {}", key.0, hex(payload));
+                log_warn!("Secure: rejected CONNECT from {}", who(key.0));
                 metrics::dropped("reason=\"refused_connect\"");
                 return Vec::new();
             };
-            log_info!("Secure: {} connected as PID {pid}", key.0);
+            log_info!("Secure: {} connected as PID {pid}", who(key.0));
             connection.pid = Some(pid);
             body.extend(response);
             // A player signing in again replaces their old connection.
@@ -676,7 +692,7 @@ impl Server {
     fn data(&mut self, key: (SocketAddr, u8), packet: &Packet) -> Vec<Vec<u8>> {
         let peer = key.0;
         let Some(connection) = self.connections.get_mut(&key) else {
-            log_warn!("DROP DATA from {peer}, which is not connected");
+            log_warn!("DROP DATA from {}, which is not connected", who(peer));
             return Vec::new();
         };
         let Some((&fragment, payload)) = packet.body.split_first() else {
@@ -730,24 +746,36 @@ impl Server {
             response.or_else(|| request.as_ref().map(|r| r.error(ERROR_NOT_IMPLEMENTED)));
         match &request {
             Some(r) => {
-                let line = format!(
-                    "{:?}: protocol {:#04x} method {} call {} {}",
-                    self.service,
-                    r.protocol,
-                    r.method,
-                    r.call,
+                let from = match pid {
+                    Some(pid) => format!("PID {pid}"),
+                    None => who(peer),
+                };
+                let raw = if describe::is_secret(r.protocol, r.method) {
+                    "(not logged)".into()
+                } else {
                     hex(&r.parameters)
+                };
+                let numbers = format!(
+                    "protocol {:#04x} method {} call {}",
+                    r.protocol, r.method, r.call
                 );
                 if answered {
-                    match describe::call(r.protocol, r.method) {
-                        Some(words) if !describe::is_poll(r.protocol, r.method) => {
-                            log_info!("{:?}: PID {} {words}", self.service, pid.unwrap_or(0));
+                    if let Some(mut line) = describe::line(r.protocol, r.method, &r.parameters) {
+                        if let Some(code) = response.as_deref().and_then(error_code) {
+                            line.push_str(&format!(" -- refused with {code:#x}"));
                         }
-                        _ => {}
+                        if describe::is_poll(r.protocol, r.method) {
+                            log_debug!("{:?}: {from} {line}", self.service);
+                        } else {
+                            log_info!("{:?}: {from} {line}", self.service);
+                        }
                     }
-                    log_debug!("{line}");
+                    log_debug!("{:?}: {numbers} {raw}", self.service);
                 } else {
-                    log_warn!("{line} -- unknown call, answered with an error");
+                    log_warn!(
+                        "{:?}: {from} {numbers} {raw} -- unknown call, answered with an error",
+                        self.service
+                    );
                     metrics::count("splitsecpc_unimplemented_calls_total", self.service.label());
                 }
             }
@@ -790,7 +818,7 @@ impl Server {
                 if !self.limits.logins.allow(&peer.ip(), now)
                     || !self.limits.names.allow(&by_name, now)
                 {
-                    log_warn!("Login: too many attempts from {}", peer.ip());
+                    log_warn!("Login: too many attempts from {}", who(peer.ip()));
                     metrics::count("splitsecpc_logins_total", "result=\"rate_limited\"");
                     return Some(request.error(ERROR_ACCESS_DENIED));
                 }
@@ -876,7 +904,7 @@ impl Server {
                 let urls = (0..count.min(16))
                     .map(|_| parameters.string())
                     .collect::<Option<Vec<_>>>()?;
-                log_info!("Register: PID {pid} has {urls:?}");
+                log_info!("Register: PID {pid} has {} addresses", urls.len());
                 let url = format!(
                     "prudp:/address={};port={};sid=15;type=3",
                     peer.ip(),
@@ -1084,7 +1112,7 @@ impl Server {
         let count = reader.u32()?.min(16);
         let targets: Vec<String> = (0..count).map(|_| reader.string()).collect::<Option<_>>()?;
         let (own, others) = self.lobbies().probe(pid, &targets)?;
-        log_info!("Probe: asking PIDs {others:?} to probe {own}");
+        log_info!("Probe: asking PIDs {others:?} to probe PID {pid}");
         let own = Writer::default().string(&own).0;
         for other in others {
             self.call_client(other, PROTOCOL_NAT, 2, &own);
@@ -1130,7 +1158,7 @@ fn serve(socket: UdpSocket, mut server: Server, stop: &AtomicBool) -> io::Result
                 let result = socket.send_to(&datagram, peer);
                 metrics::sent(service.path(), &result);
                 if let Err(error) = result {
-                    log_warn!("Send to {peer} failed: {error}");
+                    log_warn!("Send to {} failed: {error}", who(peer));
                 }
             }
         }
@@ -1184,7 +1212,7 @@ fn serve(socket: UdpSocket, mut server: Server, stop: &AtomicBool) -> io::Result
             metrics::sent(service.path(), &result);
             match result {
                 Ok(_) => log_debug!("SEND >>> {at:.1}s {service:?} {peer} {}", hex(&response)),
-                Err(error) => log_warn!("Send to {peer} failed: {error}"),
+                Err(error) => log_warn!("Send to {} failed: {error}", who(peer)),
             }
         }
     }
@@ -1232,7 +1260,7 @@ fn serve_tunnel(
                 started.elapsed(),
             );
             if let Err(error) = result {
-                log_warn!("Tunnel: sending to {to} failed: {error}");
+                log_warn!("Tunnel: sending to {} failed: {error}", who(to));
             }
         }
     }

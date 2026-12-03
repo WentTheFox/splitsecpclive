@@ -71,7 +71,7 @@ Open questions:
 ## Conventions
 
  * Commit messages follow Conventional Commits (checked by commitlint). release-please turns them into versions, `CHANGELOG.md` and releases with desktop builds (`.github/workflows/desktop.yml`); the version lives only in `desktop/`. Do not bump it by hand.
- * Log through `log_error!`, `log_warn!`, `log_info!` and `log_debug!` (`src/logging.rs`). `warn` is for anything we do not know exactly (unknown calls, messages, packets) and for refusals; `error` for failures; player activity is `info`, packet traffic `debug`.
+ * Log through `log_error!`, `log_warn!`, `log_info!` and `log_debug!` (`src/logging.rs`). `warn` is for anything we do not know exactly (unknown calls, messages, packets) and for refusals; `error` for failures; player activity is `info`, packet traffic `debug`. Above `debug`, never log a password key or a player's IP address: use `server::who`, and add what a new call says to `describe::details`.
  * Terms: "tunnel" is race traffic routed through the server; "relay" is everything else (the `relay` command, `src/relay.rs`). Back on Air's own names (`online_relay`, `relay.py`) stay as they are.
  * All database schema changes are Laravel migrations in `web/database/migrations`; the game server never creates tables.
  * `cargo test` in `web/` needs a database role with CREATEDB; the local `splitsecpclive` role lacks it, so those tests have not passed here.

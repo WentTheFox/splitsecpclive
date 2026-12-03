@@ -64,7 +64,7 @@ This creates the account, or resets its password, and prints a new game password
 
 ## Running
 
-Release builds log warnings and errors only, which includes anything unrecognised; debug builds (`cargo run`) log everything. `SPLITSECPC_LOG=error|warn|info|debug` overrides either. `info` includes player names and IP addresses, `debug` every packet.
+Release builds log warnings and errors only, which includes anything unrecognised; debug builds (`cargo run`) log everything. `SPLITSECPC_LOG=error|warn|info|debug` overrides either. `info` follows players by name and PID and says what each known call asked for. Up to `info`, no password keys or player IP addresses are logged (an address shows as a label like `client #1a2b3c`); unrecognised calls are printed raw, whatever they hold. `debug` adds every packet as bytes, from which both can be recovered.
 
 Set `SPLITSECPC_METRICS` to a `host:port`, such as `127.0.0.1:9464`, to serve Prometheus metrics at `/metrics`. There is no authentication, so keep that port private. The series are described in their `HELP` lines and say nothing about individual players. No latency is measured between two games: through the tunnel it is roughly the sum of each game's round trip to the server (`splitsecpc_client_rtt_seconds`, which only covers the secure connection and login traffic, not the tunnel itself).
 
@@ -111,7 +111,7 @@ Some routers and DNS resolvers refuse public answers that point to `127.0.0.1` (
 
 ## Helping out
 
-The most useful thing right now is a log of what the game asks for. Run the server with `SPLITSECPC_LOG=debug`, use the online menus, and open an issue with the output; lines containing `TODO` are the unimplemented parts. Logs include IP addresses, usernames and session data, so remove what you don't want to publish.
+The most useful thing right now is a log of what the game asks for. Run the server with `SPLITSECPC_LOG=debug`, use the online menus, and open an issue with the output; lines containing `TODO` are the unimplemented parts. Debug logs include IP addresses, usernames and session data, so remove what you don't want to publish.
 
 ## Protocol notes
 

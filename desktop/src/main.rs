@@ -19,6 +19,9 @@ mod describe;
 mod prudp;
 #[path = "../../src/relay.rs"]
 mod relay;
+#[allow(dead_code)]
+#[path = "../../src/rmc.rs"]
+mod rmc;
 
 mod install;
 mod settings;
