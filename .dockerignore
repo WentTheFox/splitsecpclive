@@ -1,0 +1,10 @@
+**
+!Cargo.toml
+!Cargo.lock
+!LICENSE
+!src
+!web/Cargo.toml
+!web/Cargo.lock
+!web/build.rs
+!web/src
+!web/database

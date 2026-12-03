@@ -1,0 +1,93 @@
+name: Publish container images
+
+# Publishes ghcr.io/wentthefox/splitsecpclive (game server) and ...-migrate (database migrations), multi-arch, tagged <sha7> and
+# sha-<sha7>. The deployment always follows the newest sha- tag and restarts the game server, so this only runs for changes that
+# reach these images: other changes to web/ do not. Both images are released together so a migration never lags its server.
+on:
+  push:
+    branches: [ master ]
+    paths:
+      - 'src/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'web/database/**'
+      - 'web/Cargo.lock'
+      - 'Dockerfile'
+      - '.dockerignore'
+      - '.github/workflows/images.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: ci-images-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  build:
+    name: 'Build ${{ matrix.arch }}'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          target: server
+          platforms: linux/${{ matrix.arch }}
+          push: true
+          provenance: false
+          tags: ghcr.io/wentthefox/splitsecpclive:${{ github.sha }}-${{ matrix.arch }}
+          cache-from: type=gha,scope=server-${{ matrix.arch }}
+          cache-to: type=gha,scope=server-${{ matrix.arch }},mode=max
+
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          target: migrate
+          platforms: linux/${{ matrix.arch }}
+          push: true
+          provenance: false
+          tags: ghcr.io/wentthefox/splitsecpclive-migrate:${{ github.sha }}-${{ matrix.arch }}
+          cache-from: type=gha,scope=migrate-${{ matrix.arch }}
+          cache-to: type=gha,scope=migrate-${{ matrix.arch }},mode=max
+
+  publish:
+    name: 'Publish multi-arch tags'
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # The migration image first: its tag must exist by the time the server's does.
+      - name: Merge per-arch images and add the tags
+        run: |
+          sha="${GITHUB_SHA:0:7}"
+          for repo in ghcr.io/wentthefox/splitsecpclive-migrate ghcr.io/wentthefox/splitsecpclive; do
+            docker buildx imagetools create -t "$repo:$sha" -t "$repo:sha-$sha" "$repo:$GITHUB_SHA-amd64" "$repo:$GITHUB_SHA-arm64"
+          done
