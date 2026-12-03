@@ -1,3 +1,5 @@
+use std::sync::{Arc, OnceLock};
+
 use laravel::config::mail::MailerConfig;
 use laravel::foundation::ApplicationBuilder;
 use laravel::{Application, inertia, model};
@@ -8,8 +10,14 @@ use crate::routes;
 use crate::smtp::{SmtpConfig, SmtpTransport};
 
 pub fn configure() -> ApplicationBuilder {
+    // Read with the rest of the configuration, which sees `.env` too, and used
+    // when the middleware is set up.
+    let proxies = Arc::new(OnceLock::<String>::new());
+    let configured = Arc::clone(&proxies);
+
     Application::configure()
-        .with_config(|config, env| {
+        .with_config(move |config, env| {
+            let _ = configured.set(env.get("TRUSTED_PROXIES").unwrap_or_default());
             config.set(SmtpConfig {
                 host: env.get("MAIL_HOST").unwrap_or_else(|| "localhost".into()),
                 port: env.get("MAIL_PORT").unwrap_or(587),
@@ -34,7 +42,21 @@ pub fn configure() -> ApplicationBuilder {
                 .channels(routes::channels::routes)
                 .health("/up");
         })
-        .with_middleware(|middleware, _| {
+        .with_middleware(move |middleware, _| {
+            // Behind a proxy that ends TLS: without trusting it, redirects and links
+            // are http:// and every visitor has the proxy's address.
+            let proxies: Vec<String> = proxies
+                .get()
+                .map(String::as_str)
+                .unwrap_or_default()
+                .split(',')
+                .map(|proxy| proxy.trim().to_string())
+                .filter(|proxy| !proxy.is_empty())
+                .collect();
+            if !proxies.is_empty() {
+                middleware.trust_proxies(proxies);
+            }
+
             middleware.web(|web| {
                 web.append(inertia::middleware(HandleInertiaRequests))
                     .append(example_middleware);
