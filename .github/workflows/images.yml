@@ -1,8 +1,6 @@
-# Publishes ghcr.io/wentthefox/splitsecpclive (game server) and ...-web (web app and database migrations), multi-arch,
-# tagged <sha7> and sha-<sha7>. The deployment follows the newest sha- tag of each. The web image is built for every run;
-# the server image only when something in it, or a game migration, changed since the last published one, as a new one
-# restarts the game server. When both are built, the web image is tagged first, so a migration never lags its server.
-name: Publish container images
+# Publishes ghcr.io/splitsecpclive/server, the game server, multi-arch, tagged
+# <sha7> and sha-<sha7>. The website is a separate repository and image.
+name: Publish container image
 
 on:
   push:
@@ -12,7 +10,6 @@ on:
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'migrations/**'
-      - 'web/**'
       - 'Dockerfile'
       - '.dockerignore'
       - '.github/workflows/images.yml'
@@ -49,7 +46,7 @@ jobs:
       # Compared with what was last published, not with the previous push: a run can fail or be replaced.
       - id: diff
         run: |
-          last=$(docker buildx imagetools inspect ghcr.io/wentthefox/splitsecpclive:latest --format '{{json .Image}}' 2>/dev/null \
+          last=$(docker buildx imagetools inspect ghcr.io/splitsecpclive/server:latest --format '{{json .Image}}' 2>/dev/null \
             | jq -r '."linux/amd64".config.Labels["org.opencontainers.image.revision"] // empty' || true)
           server=true
           if [[ -n "$last" ]] && git diff --quiet "$last" HEAD -- src Cargo.toml Cargo.lock Dockerfile .dockerignore migrations; then
@@ -58,42 +55,10 @@ jobs:
           echo "Last published server: ${last:-none}; build: $server"
           echo "server=$server" >> "$GITHUB_OUTPUT"
 
-  test:
-    name: 'Web app: format, clippy, tests and types'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    defaults:
-      run:
-        working-directory: web
-    services:
-      postgres:
-        image: postgres:17
-        env:
-          POSTGRES_HOST_AUTH_METHOD: trust
-          POSTGRES_DB: laravel
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - run: rustup update --no-self-update stable && rustup component add --toolchain stable rustfmt clippy
-      - run: cargo +stable fmt --check
-      - run: cargo +stable clippy --all-targets --locked -- -D warnings
-      - run: cargo +stable test --locked
-        env:
-          DB_CONNECTION: postgres
-          DATABASE_URL: postgres://postgres@127.0.0.1:5432/laravel
-      - run: npm ci && npm run types:check
-
   build:
     name: 'Build ${{ matrix.arch }}'
-    needs: [ changes, test ]
+    needs: [ changes ]
+    if: needs.changes.outputs.server == 'true'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     strategy:
@@ -117,18 +82,6 @@ jobs:
 
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
-          context: web
-          platforms: linux/${{ matrix.arch }}
-          push: true
-          provenance: false
-          labels: org.opencontainers.image.revision=${{ github.sha }}
-          tags: ghcr.io/wentthefox/splitsecpclive-web:${{ github.sha }}-${{ matrix.arch }}
-          cache-from: type=gha,scope=web-${{ matrix.arch }}
-          cache-to: type=gha,scope=web-${{ matrix.arch }},mode=max
-
-      - if: needs.changes.outputs.server == 'true'
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
           context: .
           target: server
           build-args: SPLITSECPC_COMMIT=${{ github.sha }}
@@ -136,13 +89,14 @@ jobs:
           push: true
           provenance: false
           labels: org.opencontainers.image.revision=${{ github.sha }}
-          tags: ghcr.io/wentthefox/splitsecpclive:${{ github.sha }}-${{ matrix.arch }}
+          tags: ghcr.io/splitsecpclive/server:${{ github.sha }}-${{ matrix.arch }}
           cache-from: type=gha,scope=server-${{ matrix.arch }}
           cache-to: type=gha,scope=server-${{ matrix.arch }},mode=max
 
   publish:
     name: 'Publish multi-arch tags'
     needs: [ changes, build ]
+    if: needs.changes.outputs.server == 'true'
     runs-on: ubuntu-24.04
     steps:
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -154,12 +108,8 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Merge per-arch images and add the tags
-        env:
-          SERVER: ${{ needs.changes.outputs.server }}
         run: |
           sha="${GITHUB_SHA:0:7}"
-          repos=(ghcr.io/wentthefox/splitsecpclive-web)
-          if [[ "$SERVER" == true ]]; then repos+=(ghcr.io/wentthefox/splitsecpclive); fi
-          for repo in "${repos[@]}"; do
-            docker buildx imagetools create -t "$repo:$sha" -t "$repo:sha-$sha" -t "$repo:latest" "$repo:$GITHUB_SHA-amd64" "$repo:$GITHUB_SHA-arm64"
-          done
+          repo=ghcr.io/splitsecpclive/server
+          docker buildx imagetools create -t "$repo:$sha" -t "$repo:sha-$sha" -t "$repo:latest" \
+            "$repo:$GITHUB_SHA-amd64" "$repo:$GITHUB_SHA-arm64"

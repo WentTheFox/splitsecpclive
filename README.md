@@ -13,9 +13,9 @@ Website accounts can turn on two-factor sign-in with an authenticator app (`/sec
 
 Passkeys, added on the same page, sign in to the website without a password (and without the authenticator code). They are bound to the host in `APP_URL`, so moving the site breaks them, and they need `SESSION_DRIVER=database`.
 
-The web app links OpenSSL, so build it on Linux (on Windows, in WSL) with the OpenSSL development package installed.
+The website (a separate repository, [splitsecpclive/web](https://github.com/splitsecpclive/web)) links OpenSSL, so build it on Linux (on Windows, in WSL) with the OpenSSL development package installed.
 
-The landing page video is made from a race recording with `python3 -I web/scripts/landing_video.py RECORDING web/resources/video STILLS START-END...` (needs ffmpeg).
+The landing page video is made from a race recording with `python3 -I scripts/landing_video.py RECORDING resources/video STILLS START-END...` in that repository (needs ffmpeg).
 
 ## How it works
 
@@ -29,7 +29,7 @@ Split/Second ──UDP──> relay (127.0.0.1:31120) ──UDP──> server (a
 
 ## Connecting your game
 
-[How to connect](web/resources/content/connect.md): the desktop app, a hosts file line or your own DNS server. The website's front page shows the same file, so edit it there. A race between two computers on one network has been finished with the hosts line; between networks it has not been tried, and the DNS way has not been tried.
+[How to connect](https://github.com/splitsecpclive/web/blob/main/resources/content/connect.md): the desktop app, a hosts file line or your own DNS server. The website's front page shows the same file, so edit it there. A race between two computers on one network has been finished with the hosts line; between networks it has not been tried, and the DNS way has not been tried.
 
 ## Desktop app
 
@@ -39,7 +39,7 @@ It has been used with the game on Windows (in a virtual machine) and Linux to cr
 
 ## Building
 
-You need Rust 1.88 or newer for the game server (1.99 for the web app in `web/`), and a PostgreSQL server.
+You need Rust 1.88 or newer for the game server and a PostgreSQL server.
 
 ```sh
 cargo build --release
@@ -62,13 +62,13 @@ Set `SPLITSECPC_DATABASE` to a PostgreSQL connection string if yours differs fro
 cargo run -- migrate
 ```
 
-The website in `web/` keeps its own database (users, sessions, password resets, 2FA, passkeys) and never touches the game server's tables: it calls the game server's private API for game accounts, blocks and statistics. The game server therefore works when the website is down, and a website migration or deploy does not restart it. See `docs/game-web-split.md`.
+The website ([splitsecpclive/web](https://github.com/splitsecpclive/web)) keeps its own database (users, sessions, password resets, 2FA, passkeys) and never touches the game server's tables: it calls the game server's private API for game accounts, blocks and statistics. The game server therefore works when the website is down, and a website migration or deploy does not restart it. See `docs/game-web-split.md`.
 
-In containers, `web/Dockerfile` builds one image for the website: it serves on port 8000 (health check at `/up`), and runs the website's migrations when given `migrate --force`. The root `Dockerfile` builds the game server, which runs the game migrations when given `migrate`.
+The website's repository builds its own image: it serves on port 8000 (health check at `/up`), and runs the website's migrations when given `migrate --force`. The root `Dockerfile` here builds the game server, which runs the game migrations when given `migrate`.
 
-With `BACK_ON_AIR_SERVER=host:port` set on the web app, linking by key file also takes a name: if no account here matches, that server is asked whether the name goes with the key file, and the name is then reserved for the player here. It is sent only the name. Tried against this project's server only; ask whoever runs the other server before pointing the web app at it.
+With `BACK_ON_AIR_SERVER=host:port` set on the website, linking by key file also takes a name: if no account here matches, that server is asked whether the name goes with the key file, and the name is then reserved for the player here. It is sent only the name. Tried against this project's server only; ask whoever runs the other server before pointing the website at it.
 
-On the web app (`/register`), players can make a website account, create game accounts and get new game passwords, and link an account made from inside the game by entering its game password, or one made by [Back on Air](https://github.com/xenophobentx/back-on-air) with its key file and the Steam account linked by signing in with Steam (the file is read in the browser only; linking Steam through its OpenID sign-in fills the ID in, and needs `APP_URL` to be the public address), and unblock players their game accounts blocked. Password reset emails need `MAIL_MAILER=smtp` with `MAIL_HOST`, `MAIL_PORT` and `MAIL_ENCRYPTION` (`starttls`, `tls` or `none`; no authentication), and a queue worker (`queue:work`). 2FA and passkeys are planned.
+On the website (`/register`), players can make a website account, create game accounts and get new game passwords, and link an account made from inside the game by entering its game password, or one made by [Back on Air](https://github.com/xenophobentx/back-on-air) with its key file and the Steam account linked by signing in with Steam (the file is read in the browser only; linking Steam through its OpenID sign-in fills the ID in, and needs `APP_URL` to be the public address), and unblock players their game accounts blocked. Password reset emails need `MAIL_MAILER=smtp` with `MAIL_HOST`, `MAIL_PORT` and `MAIL_ENCRYPTION` (`starttls`, `tls` or `none`; no authentication), and a queue worker (`queue:work`). 2FA and passkeys are planned.
 
 ```sh
 splitsecpclive account YourName

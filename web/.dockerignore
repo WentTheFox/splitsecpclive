@@ -1,8 +1,0 @@
-target
-node_modules
-.env
-.vite
-public/build
-public/hot
-bootstrap/ssr
-.cargo/config.local.toml

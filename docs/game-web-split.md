@@ -1,8 +1,9 @@
 # Splitting the game server from the web app
 
-Status: the boundary is built and deployed (2026-12-03). The game server uses
-its own database and the website calls its private API. The old game tables are
-still in the website's database for rollback; the repositories are split next.
+Status: the boundary is built and deployed (2026-12-03), and the website is split
+into its own repository `splitsecpclive/web`. The game server uses its own
+database and the website calls its private API. The old game tables are still in
+the website's database for rollback; the tray app is still in this repository.
 Sections marked **planned** are not implemented yet.
 
 ## Built here (2026-12-03)
@@ -17,9 +18,8 @@ Sections marked **planned** are not implemented yet.
 - `src/accounts.rs`: the database methods the API uses (a user's accounts,
   create, claim, claim by tag, reset password, blocks, unblock, statistics).
   Only the game database's own tables are touched.
-- `web/src/game_api.rs`: the website's API client;
-  `web/src/http/handlers/dashboard.rs` and `statistics.rs` use it instead of
-  querying game tables.
+- The website's `src/game_api.rs` and its handlers use the API instead of
+  querying game tables (that code now lives in `splitsecpclive/web`).
 - `blocks` notifications are gone. The API updates the live lobby state, and a
   password change pushes the PID onto the server's sign-out list. Only the
   command-line `passwords` notification is still listened for.
@@ -44,9 +44,9 @@ Three repositories:
 
 | Repository | Contains | Image |
 | --- | --- | --- |
-| `splitsecpclive` | game server, race tunnel, relay command, game database migrations, shared protocol crate | `ghcr.io/wentthefox/splitsecpclive` |
-| `splitsecpclive-web` | website, website database migrations, queue worker | `ghcr.io/wentthefox/splitsecpclive-web` |
-| `splitsecpclive-desktop` | tray app and the relay it runs; uses the shared protocol crate from the game server repository | desktop release |
+| `splitsecpclive/server` | game server, race tunnel, relay command, game database migrations, shared protocol crate, tray app for now | `ghcr.io/splitsecpclive/server` |
+| `splitsecpclive/web` | website, website database migrations, queue worker | `ghcr.io/splitsecpclive/web` |
+| `splitsecpclive/desktop` | tray app and the relay it runs; uses the shared protocol crate from the server repository | desktop release |
 
 The manifests stay in Rathalos. After the split there are two Argo CD
 Applications, one per image, each with its own Image Updater entry.
@@ -157,14 +157,16 @@ sessions and lobbies.
 1. **Boundary in the monorepo (this repo).** Game schema and `migrate`
    command, API, web client, Rathalos game database/role/secret, API Service,
    NetworkPolicy and env. Built and deployed 2026-12-03.
-2. **Desktop split.** Extract `prudp`, `rmc`, `crypto`, `relay`, `describe` and
-   `logging` into a protocol crate; move `desktop/` and its release workflow to
-   `splitsecpclive-desktop`, depending on the crate by git tag.
-3. **Web split.** Move `web/` to `splitsecpclive-web` with its own migrations,
-   CI and image. Split the Argo application and Image Updater entries. The game
-   server image no longer rebuilds for a web or migration change.
+2. **Desktop split (planned).** Extract `prudp`, `rmc`, `crypto`, `relay`,
+   `describe` and `logging` into a protocol crate; move `desktop/` and its
+   release workflow to `splitsecpclive/desktop`, depending on the crate by git
+   tag.
+3. **Web split.** Done 2026-12-03: the website is `splitsecpclive/web` with its
+   own migrations, CI, `ghcr.io/splitsecpclive/web` image, Argo Application and
+   Image Updater entry. The server image no longer rebuilds for a web or web
+   migration change.
 4. **Cleanup.** Drop the legacy game tables from the web database, remove the
-   old migrations and update the notes.
+   old migrations there, and update the notes.
 
 ## Not changed
 

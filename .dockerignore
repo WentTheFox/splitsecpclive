@@ -4,8 +4,3 @@
 !LICENSE
 !src
 !migrations
-!web/Cargo.toml
-!web/Cargo.lock
-!web/build.rs
-!web/src
-!web/database

@@ -1,6 +1,7 @@
 # syntax=docker/dockerfile:1
 
-# The game server. The web app and its migrations have their own, in web/.
+# The game server. The website has its own repository and image
+# (github.com/splitsecpclive/web).
 
 FROM rust:1-trixie AS server-build
 WORKDIR /src
