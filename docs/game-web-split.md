@@ -1,9 +1,9 @@
 # Splitting the game server from the web app
 
-Status: the boundary is built in this repository (2026-12-03) but **not
-deployed**, and the repositories are not split yet. The split comes only after
-the boundary works in production. Sections marked **planned** are not
-implemented yet.
+Status: the boundary is built and deployed (2026-12-03). The game server uses
+its own database and the website calls its private API. The old game tables are
+still in the website's database for rollback; the repositories are split next.
+Sections marked **planned** are not implemented yet.
 
 ## Built here (2026-12-03)
 
@@ -112,6 +112,10 @@ server's sign-out list. The command-line `account` command still sends a
 
 ## Cutover
 
+Done 2026-12-03, with no players signed in. The steps are kept for another
+environment; the old game tables remain in the website's database until the
+cleanup phase.
+
 A short maintenance window, no dual-write:
 
 1. Create the game database, role and schema: `data-secrets.sh` and
@@ -152,7 +156,7 @@ sessions and lobbies.
 
 1. **Boundary in the monorepo (this repo).** Game schema and `migrate`
    command, API, web client, Rathalos game database/role/secret, API Service,
-   NetworkPolicy and env. Built; deploy after the cutover.
+   NetworkPolicy and env. Built and deployed 2026-12-03.
 2. **Desktop split.** Extract `prudp`, `rmc`, `crypto`, `relay`, `describe` and
    `logging` into a protocol crate; move `desktop/` and its release workflow to
    `splitsecpclive-desktop`, depending on the crate by git tag.
