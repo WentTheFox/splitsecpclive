@@ -4,8 +4,8 @@ Status: the boundary is built and deployed (2026-12-03), and all three
 repositories are split: `splitsecpclive/server` (this one), `splitsecpclive/web`
 and `splitsecpclive/desktop`. The game server uses its own database and the
 website calls its private API; the tray app uses the protocol crate from here by
-git tag. The old game tables are still in the website's database for rollback.
-Sections marked **planned** are not implemented yet.
+git tag. A game signed in against the new database on 2026-12-04, after which the
+old game tables were dropped from the website's database.
 
 ## Built here (2026-12-03)
 
@@ -114,8 +114,8 @@ server's sign-out list. The command-line `account` command still sends a
 ## Cutover
 
 Done 2026-12-03, with no players signed in. The steps are kept for another
-environment; the old game tables remain in the website's database until the
-cleanup phase.
+environment; the old game tables were dropped on 2026-12-04 after a game signed
+in against the new database.
 
 A short maintenance window, no dual-write:
 
@@ -166,8 +166,10 @@ sessions and lobbies.
    own migrations, CI, `ghcr.io/splitsecpclive/web` image, Argo Application and
    Image Updater entry. The server image no longer rebuilds for a web or web
    migration change.
-4. **Cleanup.** Drop the legacy game tables from the web database, remove the
-   old migrations there, and update the notes.
+4. **Cleanup.** Done 2026-12-04: the legacy game tables, the `account_pid`
+   sequence and `notify_blocks()` were dropped from the website's database
+   (after a game sign-in verified the cutover), and their create migrations
+   were removed from `splitsecpclive/web`.
 
 ## Not changed
 
