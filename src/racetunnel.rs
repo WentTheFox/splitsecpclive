@@ -13,7 +13,8 @@
 //! What passes is watched (`raceprotocol.rs`), and forwarded as it is.
 
 use std::collections::HashMap;
-use std::io;
+use std::fs::File;
+use std::io::{self, Write};
 use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -55,11 +56,21 @@ struct Table {
     players: HashMap<u32, SocketAddr>,
     inspector: Inspector,
     anomalies: u64,
+    /// For protocol work: every datagram, as `sender length hex`.
+    capture: Option<File>,
 }
 
 impl Table {
     /// Counts what a datagram from `sender` holds. Nothing is held back.
     fn watch(&mut self, sender: u32, datagram: &[u8], now: Instant) {
+        if let Some(capture) = &mut self.capture {
+            let _ = writeln!(
+                capture,
+                "{sender} {} {}",
+                datagram.len(),
+                crate::hex(datagram)
+            );
+        }
         let found = self.inspector.inspect(sender, datagram, now);
         for event in found.events {
             let label = match event {
@@ -100,10 +111,22 @@ pub struct RaceTunnel {
 
 impl RaceTunnel {
     pub fn new(ip: Ipv4Addr, first_port: u16) -> Self {
+        let capture = std::env::var("SPLITSECPC_CAPTURE_RACE")
+            .ok()
+            .and_then(|path| {
+                std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(path)
+                    .ok()
+            });
         RaceTunnel {
             ip,
             first: first_port,
-            table: Arc::default(),
+            table: Arc::new(Mutex::new(Table {
+                capture,
+                ..Table::default()
+            })),
         }
     }
 

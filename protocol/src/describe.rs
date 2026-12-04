@@ -77,8 +77,12 @@ fn lobby(reader: &mut Reader) -> Option<String> {
     }
     let [policy, argument, flags, state] = settings;
     let description = quoted(&mut body)?;
+    // The type specific data follows: ten little-endian u32 attributes for a
+    // game lobby. Attribute 0 is 1 for public and 2 for private; attribute 1
+    // is the event (game mode) number. The rest is not understood yet.
+    let attributes: Vec<u32> = std::iter::from_fn(|| body.u32()).collect();
     Some(format!(
-        "lobby {id} {kind}, {min}-{max} players, policy {policy}/{argument}, flags {flags:#x}, state {state}, description {description}"
+        "lobby {id} {kind}, {min}-{max} players, policy {policy}/{argument}, flags {flags:#x}, state {state}, description {description}, attributes {attributes:?}"
     ))
 }
 

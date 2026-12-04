@@ -9,6 +9,7 @@ use postgres::fallible_iterator::FallibleIterator;
 use postgres::{Client, NoTls};
 
 use crate::crypto::{self, derive_key, principal_key};
+use crate::stats::ModeCounts;
 
 pub const DEFAULT_DATABASE: &str = "host=/run/postgresql user=splitsecpclive dbname=splitsecpclive";
 
@@ -48,6 +49,32 @@ pub struct NowRow {
     pub players: i32,
     pub lobbies: i32,
     pub lobby_players: i32,
+    /// Race, elimination and survival, in that order.
+    pub modes: [ModeCounts; 3],
+}
+
+const NOW_QUERY: &str = "SELECT players, lobbies, lobby_players,
+        race_public, race_private,
+        elimination_public, elimination_private,
+        survival_public, survival_private
+     FROM server_now WHERE id = 1";
+
+fn now_row(client: &mut Client) -> Result<Option<NowRow>, String> {
+    let row = client
+        .query_opt(NOW_QUERY, &[])
+        .map_err(|e| e.to_string())?;
+    Ok(row.map(|row| {
+        let mode = |base: usize| ModeCounts {
+            public: row.get::<_, i32>(base).max(0) as usize,
+            private: row.get::<_, i32>(base + 1).max(0) as usize,
+        };
+        NowRow {
+            players: row.get(0),
+            lobbies: row.get(1),
+            lobby_players: row.get(2),
+            modes: [mode(3), mode(5), mode(7)],
+        }
+    }))
 }
 
 pub struct DayRow {
@@ -501,17 +528,7 @@ impl Database {
     pub fn statistics(&self) -> Result<(Option<NowRow>, Vec<DayRow>), String> {
         let _timer = Timer::start("splitsecpc_database_query_seconds", "");
         let mut client = self.client()?;
-        let now = client
-            .query_opt(
-                "SELECT players, lobbies, lobby_players FROM server_now WHERE id = 1",
-                &[],
-            )
-            .map_err(|e| e.to_string())?
-            .map(|row| NowRow {
-                players: row.get(0),
-                lobbies: row.get(1),
-                lobby_players: row.get(2),
-            });
+        let now = now_row(&mut client)?;
         let rows = client
             .query(
                 "SELECT to_char(d.day, 'YYYY-MM-DD') AS day,
@@ -542,6 +559,13 @@ impl Database {
                 })
                 .collect(),
         ))
+    }
+
+    /// Only the current numbers, for the website's live updates.
+    pub fn statistics_now(&self) -> Result<Option<NowRow>, String> {
+        let _timer = Timer::start("splitsecpc_database_query_seconds", "");
+        let mut client = self.client()?;
+        now_row(&mut client)
     }
 
     fn find(

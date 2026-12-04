@@ -7,6 +7,13 @@ use std::thread;
 
 use postgres::{Client, NoTls};
 
+/// The players in public and in private lobbies of one mode.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ModeCounts {
+    pub public: usize,
+    pub private: usize,
+}
+
 /// What is going on at the moment, by the PIDs involved. Game accounts linked to
 /// one website account are counted as one player.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -14,6 +21,8 @@ pub struct Now {
     pub players: Vec<u32>,
     pub lobbies: usize,
     pub lobby_players: Vec<u32>,
+    /// Race, elimination and survival, in that order.
+    pub modes: [ModeCounts; 3],
 }
 
 #[derive(Debug)]
@@ -120,12 +129,36 @@ fn store(client: &mut Client, event: &Event) -> Result<(), postgres::Error> {
                               FROM unnest($3::integer[]) AS p(pid)
                               LEFT JOIN accounts a ON a.pid = p.pid)::integer AS lobby_players
                      )
-                     INSERT INTO server_now (id, players, lobbies, lobby_players)
-                     SELECT 1, players, $2, lobby_players FROM counted
-                     ON CONFLICT (id) DO UPDATE SET players = excluded.players,
-                         lobbies = excluded.lobbies, lobby_players = excluded.lobby_players
+                     INSERT INTO server_now (
+                         id, players, lobbies, lobby_players,
+                         race_public, race_private,
+                         elimination_public, elimination_private,
+                         survival_public, survival_private
+                     )
+                     SELECT 1, players, $2, lobby_players, $4, $5, $6, $7, $8, $9
+                     FROM counted
+                     ON CONFLICT (id) DO UPDATE SET
+                         players = excluded.players,
+                         lobbies = excluded.lobbies,
+                         lobby_players = excluded.lobby_players,
+                         race_public = excluded.race_public,
+                         race_private = excluded.race_private,
+                         elimination_public = excluded.elimination_public,
+                         elimination_private = excluded.elimination_private,
+                         survival_public = excluded.survival_public,
+                         survival_private = excluded.survival_private
                      RETURNING players",
-                    &[&players, &number(now.lobbies), &lobby_players],
+                    &[
+                        &players,
+                        &number(now.lobbies),
+                        &lobby_players,
+                        &number(now.modes[0].public),
+                        &number(now.modes[0].private),
+                        &number(now.modes[1].public),
+                        &number(now.modes[1].private),
+                        &number(now.modes[2].public),
+                        &number(now.modes[2].private),
+                    ],
                 )?
                 .get(0);
             let opened = i32::try_from(opened).unwrap_or(i32::MAX);
@@ -162,6 +195,7 @@ mod tests {
             players: players.to_vec(),
             lobbies: 1,
             lobby_players: players.to_vec(),
+            modes: Default::default(),
         };
         // Two game accounts of one website account, and one of nobody's. The
         // website user ID is a plain number here: the game database has no

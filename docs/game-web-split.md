@@ -96,6 +96,11 @@ Endpoints (implemented in `src/api.rs`):
 | `GET /api/v1/blocks?user_id=ID` | blocks made by the user's accounts |
 | `POST /api/v1/blocks/unblock` `{user_id, pid, blocked_pid}` | lift a block; takes effect at once |
 | `GET /api/v1/statistics` | `server_now` and the last 30 days, for the public page |
+| `GET /api/v1/statistics/now` | only the current numbers, for the page's live updates |
+
+`now` holds `players`, `lobbies`, `lobby_players`, `modes` (`race`,
+`elimination` and `survival`, each with `public` and `private` player counts)
+and `capacity`, the players the race tunnel's ports can carry.
 
 Responses are JSON. Errors are `{ "error": "...", "code": "..." }` with `400`,
 `401`, `404`, `409` (name taken, too many accounts) or `500`. `code` is one of

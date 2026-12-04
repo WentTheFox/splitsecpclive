@@ -11,7 +11,13 @@ use sha2::{Digest, Sha256};
 
 /// Applied in order. Never edit one that has been deployed; add another, named
 /// `0002_something.sql` so that it sorts after the last.
-const MIGRATIONS: &[(&str, &str)] = &[("0001_game", include_str!("../migrations/0001_game.sql"))];
+const MIGRATIONS: &[(&str, &str)] = &[
+    ("0001_game", include_str!("../migrations/0001_game.sql")),
+    (
+        "0002_lobby_modes",
+        include_str!("../migrations/0002_lobby_modes.sql"),
+    ),
+];
 
 /// The lock both a deploy hook and a manual run take, so that two of them
 /// cannot apply the same migration at once.

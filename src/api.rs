@@ -13,8 +13,9 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use crate::accounts::{AccountError, Database};
+use crate::accounts::{AccountError, Database, NowRow};
 use crate::server::Config;
+use crate::stats::ModeCounts;
 
 const MAX_HEADER: usize = 16 * 1024;
 const MAX_BODY: usize = 64 * 1024;
@@ -104,10 +105,47 @@ struct BlockView {
 }
 
 #[derive(Serialize)]
+struct ModeView {
+    public: i32,
+    private: i32,
+}
+
+#[derive(Serialize)]
+struct ModesView {
+    race: ModeView,
+    elimination: ModeView,
+    survival: ModeView,
+}
+
+#[derive(Serialize)]
 struct NowView {
     players: i32,
     lobbies: i32,
     lobby_players: i32,
+    modes: ModesView,
+    /// How many players the race tunnel can carry at once; 0 when unknown.
+    capacity: usize,
+}
+
+fn mode_view(counts: ModeCounts) -> ModeView {
+    ModeView {
+        public: i32::try_from(counts.public).unwrap_or(i32::MAX),
+        private: i32::try_from(counts.private).unwrap_or(i32::MAX),
+    }
+}
+
+fn now_view(now: NowRow, capacity: usize) -> NowView {
+    NowView {
+        players: now.players,
+        lobbies: now.lobbies,
+        lobby_players: now.lobby_players,
+        modes: ModesView {
+            race: mode_view(now.modes[0]),
+            elimination: mode_view(now.modes[1]),
+            survival: mode_view(now.modes[2]),
+        },
+        capacity,
+    }
 }
 
 #[derive(Serialize)]
@@ -313,11 +351,7 @@ fn handle(request: &Request, state: &State, token: &str) -> (u16, String) {
             Ok((now, days)) => json(
                 200,
                 &StatisticsView {
-                    now: now.map(|now| NowView {
-                        players: now.players,
-                        lobbies: now.lobbies,
-                        lobby_players: now.lobby_players,
-                    }),
+                    now: now.map(|now| now_view(now, state.config.capacity)),
                     days: days
                         .into_iter()
                         .map(|day| DayView {
@@ -330,6 +364,15 @@ fn handle(request: &Request, state: &State, token: &str) -> (u16, String) {
                         })
                         .collect(),
                 },
+            ),
+            Err(message) => account_error(AccountError::Database(message)),
+        },
+        ("GET", ["api", "v1", "statistics", "now"]) => match state.database.statistics_now() {
+            Ok(now) => json(
+                200,
+                &serde_json::json!({
+                    "now": now.map(|now| now_view(now, state.config.capacity))
+                }),
             ),
             Err(message) => account_error(AccountError::Database(message)),
         },

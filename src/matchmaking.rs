@@ -12,6 +12,7 @@ use std::net::{IpAddr, SocketAddr};
 use crate::metrics;
 use crate::racetunnel::RaceTunnel;
 use crate::rmc::{Reader, Writer};
+use crate::stats::ModeCounts;
 use crate::tunnel::{virtual_address, VirtualAddress};
 
 /// RendezVous::InvalidGID and RendezVous::SessionFull
@@ -68,6 +69,34 @@ impl Gathering {
             && gathering.description.len() <= 256
             && gathering.tail.len() <= MAX_TAIL;
         reasonable.then_some(gathering)
+    }
+
+    /// One of the ten trailing u32 attributes the game sends with a lobby.
+    fn attribute(&self, index: usize) -> Option<u32> {
+        let start = index.checked_mul(4)?;
+        let bytes = self.tail.get(start..start + 4)?;
+        Some(u32::from_le_bytes(bytes.try_into().ok()?))
+    }
+
+    /// The mode's slot in `ModeCounts`: race, elimination or survival. Seen from
+    /// the game on 2026-12-04 in public and private lobbies: 0 race, 3
+    /// elimination, 7 survival.
+    fn mode(&self) -> Option<usize> {
+        match self.attribute(1)? {
+            0 => Some(0),
+            3 => Some(1),
+            7 => Some(2),
+            _ => None,
+        }
+    }
+
+    /// Attribute 0 is 1 for a public lobby and 2 for a private one.
+    fn is_public(&self) -> Option<bool> {
+        match self.attribute(0)? {
+            1 => Some(true),
+            2 => Some(false),
+            _ => None,
+        }
     }
 
     fn write(&self, writer: Writer) -> Writer {
@@ -549,6 +578,25 @@ impl Matchmaking {
         (self.gatherings.len(), players, self.last_id)
     }
 
+    /// The players in public and in private lobbies, by mode: race,
+    /// elimination and survival. Lobbies whose tail is not understood are left
+    /// out, but still count in `totals`.
+    pub fn mode_players(&self) -> [ModeCounts; 3] {
+        let mut modes = [ModeCounts::default(); 3];
+        for gathering in self.gatherings.values() {
+            let (Some(mode), Some(public)) = (gathering.mode(), gathering.is_public()) else {
+                continue;
+            };
+            let counts = &mut modes[mode];
+            if public {
+                counts.public += gathering.participants.len();
+            } else {
+                counts.private += gathering.participants.len();
+            }
+        }
+        modes
+    }
+
     pub fn report_gauges(&self) {
         let players = self.gatherings.values().map(|g| g.participants.len()).sum();
         metrics::set("splitsecpc_lobbies", "", self.gatherings.len());
@@ -783,6 +831,57 @@ mod tests {
 
     /// The game's own RegisterGathering parameters.
     const REGISTER: &str = "0f0041545647616d6553657373696f6e00590000005500000000000000000000000000000002000800010000000000000000000000000000000b0057656e74546865466f780001000000000000000000000000000000000000000000000001000000000000000000000000000000";
+
+    fn gathering(id: u32, event: u32, visibility: u32, players: &[u32]) -> Gathering {
+        Gathering {
+            kind: "ATVGameSession".into(),
+            id,
+            owner: 1000,
+            host: 1000,
+            min: 2,
+            max: 8,
+            settings: [1, 0, 0, 0],
+            description: "test".into(),
+            tail: [visibility, event, 0, 0, 0, 0, 1, 0, 0, 0]
+                .into_iter()
+                .fold(Writer::default(), Writer::u32)
+                .0,
+            participants: players.to_vec(),
+        }
+    }
+
+    #[test]
+    fn players_are_counted_by_mode_and_visibility() {
+        let mut lobby = Matchmaking::default();
+        // Race, race, elimination, survival, and one event nobody knows yet.
+        lobby
+            .gatherings
+            .insert(1, gathering(1, 0, 1, &[1000, 1001]));
+        lobby.gatherings.insert(2, gathering(2, 0, 2, &[1002]));
+        lobby.gatherings.insert(3, gathering(3, 3, 1, &[1003]));
+        lobby
+            .gatherings
+            .insert(4, gathering(4, 7, 2, &[1004, 1005]));
+        lobby.gatherings.insert(5, gathering(5, 99, 1, &[1006]));
+
+        assert_eq!(
+            lobby.mode_players(),
+            [
+                ModeCounts {
+                    public: 2,
+                    private: 1
+                },
+                ModeCounts {
+                    public: 1,
+                    private: 0
+                },
+                ModeCounts {
+                    public: 0,
+                    private: 2
+                }
+            ]
+        );
+    }
 
     #[test]
     fn a_move_updates_the_address_others_are_given() {

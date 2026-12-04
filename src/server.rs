@@ -114,6 +114,9 @@ pub struct Config {
     pub notifications: bool,
     /// Let the game create accounts by itself.
     pub open_registration: bool,
+    /// How many players the race tunnel can carry at once, from the ports the
+    /// deployment exposes. Zero when it is unknown.
+    pub capacity: usize,
 }
 
 /// Per source address unless said otherwise.
@@ -426,6 +429,7 @@ impl Server {
                 },
                 lobbies: open,
                 lobby_players,
+                modes: lobbies.mode_players(),
             };
             stats::now(now, last_lobby);
         }
@@ -1323,6 +1327,17 @@ fn switched_on(variable: &str) -> bool {
     std::env::var(variable).is_ok_and(|value| value == "1")
 }
 
+/// How many players the race tunnel can carry at once: one port for each other
+/// player in a full eight-player lobby, so seven per player. The deployment
+/// says how many ports it exposes; zero when it does not.
+fn race_capacity() -> usize {
+    const PORTS_PER_PLAYER: usize = 7;
+    std::env::var("SPLITSECPC_RACE_PORTS")
+        .ok()
+        .and_then(|ports| ports.parse::<usize>().ok())
+        .map_or(0, |ports| ports / PORTS_PER_PLAYER)
+}
+
 /// The port Back on Air's patch tunnels through.
 fn serve_tunnel(
     socket: UdpSocket,
@@ -1420,7 +1435,11 @@ pub fn run(listen: &str, database: &str, public_address: &str) -> io::Result<()>
         signed_out: Mutex::default(),
         notifications: switched_on("SPLITSECPC_NOTIFICATIONS"),
         open_registration: switched_on("SPLITSECPC_OPEN_REGISTRATION"),
+        capacity: race_capacity(),
     });
+    if config.capacity > 0 {
+        log_info!("Race tunnel capacity: {} players", config.capacity);
+    }
     if let Ok(listen) = std::env::var("SPLITSECPC_API") {
         match std::env::var("SPLITSECPC_API_TOKEN") {
             Ok(token) if !token.is_empty() => {
@@ -1565,6 +1584,7 @@ mod tests {
             signed_out: Mutex::default(),
             notifications: false,
             open_registration: false,
+            capacity: 0,
         })
     }
 
