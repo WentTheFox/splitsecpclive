@@ -200,13 +200,14 @@ RECV <<< 3f31310c04eb55f6010004eb55f6f5
 ## Roadmap
 
  * Two-player public races. A public lobby starts its countdown by itself only with enough players (reportedly 3), and public races are unverified. Tried: showing a host's private lobby to public searches. The second game joined and a race started, but it adds no countdown to public lobbies, so it was removed. Next idea, not built: a server-side stand-in as the third player
- * Verify notifications; a real, stored friends list
+ * Verify notifications (the game answers them; whether they are required is untested), and a stored friends list (Add and Remove currently block and unblock)
  * Test the race tunnel with more than two players
- * A web service to register and manage game passwords
+ * The game's leaderboards (protocols 101 and 102, currently refused)
+ * "Sign in through Steam" on the website (OpenID 2.0); it cannot authenticate the game itself
 
 ## Thanks
 
- * [xenophobentx/back-on-air](https://github.com/xenophobentx/back-on-air) (MIT): the matchmaking, connection, delivery, account creation, rate limit and tunnel behaviour is ported from its replacement server. It is also a patch for the game with its own online server, further along than this one
+ * [xenophobentx/back-on-air](https://github.com/xenophobentx/back-on-air) (MIT): the matchmaking, connection, delivery, account creation, rate limit and tunnel behaviour is ported from its replacement server. It is also a patch for the game with its own online server
  * [Kinnay/NintendoClients](https://github.com/Kinnay/NintendoClients) and its wiki (PRUDP, RMC, Kerberos)
  * [michal-kapala/acb-rdv](https://github.com/michal-kapala/acb-rdv), for the formats of the older PC games
  * [dead-game-entrepreneurs/quetzal](https://github.com/dead-game-entrepreneurs/quetzal), for the older friends protocol
