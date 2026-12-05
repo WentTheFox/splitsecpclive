@@ -534,12 +534,21 @@ impl Database {
                 "SELECT to_char(d.day, 'YYYY-MM-DD') AS day,
                         (SELECT count(DISTINCT coalesce(a.user_id, -p.pid::bigint))
                          FROM daily_players p LEFT JOIN accounts a ON a.pid = p.pid
-                         WHERE p.day = d.day::date) AS players,
+                         WHERE p.day = d.day::date
+                           AND NOT EXISTS (SELECT 1 FROM stats_ignored_users u
+                                           WHERE u.user_id = a.user_id)
+                           AND NOT EXISTS (SELECT 1 FROM stats_ignored_pids i
+                                           WHERE i.pid = p.pid)) AS players,
                         coalesce(s.peak_players, 0) AS peak_players,
                         coalesce(s.sign_ins, 0) AS sign_ins,
                         coalesce(s.lobbies, 0) AS lobbies,
                         (SELECT count(*) FROM accounts a
-                         WHERE a.created_at::date = d.day::date) AS new_accounts
+                         WHERE a.created_at >= d.day::date
+                           AND a.created_at < d.day::date + interval '1 day'
+                           AND NOT EXISTS (SELECT 1 FROM stats_ignored_users u
+                                           WHERE u.user_id = a.user_id)
+                           AND NOT EXISTS (SELECT 1 FROM stats_ignored_pids i
+                                           WHERE i.pid = a.pid)) AS new_accounts
                  FROM generate_series(CURRENT_DATE - 29, CURRENT_DATE, interval '1 day') AS d(day)
                  LEFT JOIN daily_stats s ON s.day = d.day::date
                  ORDER BY d.day DESC",

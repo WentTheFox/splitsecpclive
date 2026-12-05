@@ -420,6 +420,7 @@ impl Server {
             let lobbies = self.lobbies();
             lobbies.report_gauges();
             let (open, lobby_players, last_lobby) = lobbies.totals();
+            let lobby_owners = lobbies.owners();
             let now = stats::Now {
                 players: {
                     // Sorted, so that unchanged numbers are not written again.
@@ -431,7 +432,7 @@ impl Server {
                 lobby_players,
                 modes: lobbies.mode_players(),
             };
-            stats::now(now, last_lobby);
+            stats::now(now, last_lobby, &lobby_owners);
         }
     }
 

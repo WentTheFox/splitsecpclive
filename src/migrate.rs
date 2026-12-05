@@ -17,6 +17,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "0002_lobby_modes",
         include_str!("../migrations/0002_lobby_modes.sql"),
     ),
+    (
+        "0003_stats_ignored",
+        include_str!("../migrations/0003_stats_ignored.sql"),
+    ),
 ];
 
 /// The lock both a deploy hook and a manual run take, so that two of them
@@ -131,6 +135,14 @@ mod tests {
             "daily_stats",
             "daily_players",
         ] {
+            assert!(sql.contains(&format!("CREATE TABLE {table}")), "{table}");
+        }
+    }
+
+    #[test]
+    fn the_ignored_statistics_tables_are_created() {
+        let sql = MIGRATIONS[2].1;
+        for table in ["stats_ignored_users", "stats_ignored_pids"] {
             assert!(sql.contains(&format!("CREATE TABLE {table}")), "{table}");
         }
     }

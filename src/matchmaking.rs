@@ -578,6 +578,15 @@ impl Matchmaking {
         (self.gatherings.len(), players, self.last_id)
     }
 
+    /// The open lobbies and who owns them, for telling whose new lobbies these
+    /// are in the daily statistics.
+    pub fn owners(&self) -> Vec<(u32, u32)> {
+        self.gatherings
+            .values()
+            .map(|gathering| (gathering.id, gathering.owner))
+            .collect()
+    }
+
     /// The players in public and in private lobbies, by mode: race,
     /// elimination and survival. Lobbies whose tail is not understood are left
     /// out, but still count in `totals`.

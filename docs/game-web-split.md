@@ -62,6 +62,7 @@ Two databases on the existing CNPG cluster, each with its own owner role:
 | `blocks` | game | game server and API | API only |
 | `server_state` | game | game server | never |
 | `daily_players`, `daily_stats`, `server_now` | game | game server | API only |
+| `stats_ignored_users`, `stats_ignored_pids` | game | an operator, by hand | never |
 | `users`, sessions, cache, jobs, password resets, 2FA, passkeys, Steam links | web | web app and worker | direct |
 | `account_pid` sequence | game | game server and API | API only |
 
@@ -101,6 +102,10 @@ Endpoints (implemented in `src/api.rs`):
 `now` holds `players`, `lobbies`, `lobby_players`, `modes` (`race`,
 `elimination` and `survival`, each with `public` and `private` player counts)
 and `capacity`, the players the race tunnel's ports can carry.
+
+The daily figures leave out the accounts in `stats_ignored_users` (by website
+user ID) and `stats_ignored_pids` (by game account). That keeps the operator's
+own testing out of the public charts; the live `now` values are not filtered.
 
 Responses are JSON. Errors are `{ "error": "...", "code": "..." }` with `400`,
 `401`, `404`, `409` (name taken, too many accounts) or `500`. `code` is one of
