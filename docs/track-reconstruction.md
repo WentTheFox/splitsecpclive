@@ -1,0 +1,206 @@
+# Track reconstruction from race replays
+
+Status: first pass, 2026-12-06. Derived from one two-lap session on
+**Downtown Central** (track 4). This is a rough centreline and width model,
+not a finished mesh.
+
+## Result
+
+| Quantity | Value |
+|---|---|
+| Lap length | ~3.8 km |
+| Bounds | ~1.28 x 0.80 km |
+| Track width (car centreline to car centreline) | median ~21 m, p10-p90 ~11-30 m |
+| Wall-to-wall width | add ~2 m for the car width |
+| Loop closure before correction | 50.4 m (~1.3 %) |
+| Elevation (`y`) | -0.6 .. 0.5 m, effectively flat |
+
+## What was recorded
+
+A private two-player race on Downtown Central, AIs off, two laps:
+
+- **Lap 1:** hugged the left wall/edge.
+- **Lap 2:** hugged the right wall/edge.
+- `WentTheTest` was paused before the player gained control, which stopped it
+  dead on its grid slot. It stayed at `x=-13.9, z=4.6, place=54` for the whole
+  race, so it is a clean stationary reference.
+
+The race is match 24 in the local server. Its private replay file
+`match-24.race` is 788,083 bytes and holds three time clusters; the edge race
+is the third:
+
+| Cluster | Time (ms) | Length | What |
+|---|---|---|---|
+| 1 | 41,268 - 68,153 | 26.9 s | an earlier race in the same match |
+| 2 | 147,288 - 409,232 | 261.9 s | the two-player "gap" test |
+| 3 | 952,864 - 1,513,392 | 560.5 s | the left/right edge race |
+
+Cluster 3 has 4,764 car frames in total; the host's car (`WentTheFox`, sender
+1000, object 121635081) has 2,405 samples.
+
+The human recording is
+`D:\Documents\Videos\Captures\Split_Second 2026-12-06 00-07-18.mp4`.
+
+## Reading the car state
+
+`src/replay.rs` decodes a 29-byte car update:
+
+| Field | Meaning |
+|---|---|
+| `x, y, z` | three half-precision floats |
+| `place` | follows the car's place on the track; repeats each lap |
+| `extra` | still not understood; often 0, sometimes 1 |
+
+Two important details:
+
+- **`place` is a reusable tile/cell index, not a unique sector.** The same
+  value can occur more than once in one lap. The lap must be split and the two
+  laps aligned by their sequence of `place:extra` values.
+- The `x/z` frame is **left-handed**. A right-handed top-down map uses
+  `(x, -z)`. Without that flip the track is mirrored: the real first turn is a
+  right-hander, the raw plot shows a left-hander.
+
+The `y` value is not a usable elevation on this track: it stays within
+-0.6 .. 0.5 m for the whole lap.
+
+## Lap split
+
+Using the start/finish tile (the car returns to `place=53`):
+
+| Lap | Edge | Time | Samples | Duration |
+|---|---|---|---|---|
+| 1 | left | 965.05 - 1,227.32 s | 1,125 | 262.3 s |
+| 2 | right | 1,227.55 - 1,483.52 s | 1,098 | 256.0 s |
+
+The car is held on the grid with both cars stationary from about 954 s to
+965 s, then the rolling start gives both cars ~15 m/s at 965 s. The race ends
+at the third `place=53` crossing, about 1,483.5 s.
+
+## Aligning the two laps
+
+1. Split each lap into maximal runs of the same `(place, extra)` pair.
+2. Drop runs shorter than two samples.
+3. Align the two run sequences with a Needleman-Wunsch dynamic program on the
+   `(place, extra)` tokens (match +2, mismatch -1, gap -1).
+4. Keep pairs with the same tile key and a heading dot product above 0.9;
+   drop pairs whose longitudinal offset is over 10 m or lateral offset over
+   45 m.
+
+Lap 1 has 205 runs, lap 2 has 213. The alignment matched **176 tile
+instances**.
+
+## Width
+
+For each aligned run pair:
+
+- Fit a principal direction to each run, oriented along the run's travel.
+- Average the two directions and take the left normal.
+- Project the vector between the run mean positions onto that normal.
+
+The signed lateral separation is consistently positive (175 of 176 pairs),
+which confirms the two laps really are on opposite edges. The median is
+**~20 m**; the cleaned profile (outliers below 8 m or above 40 m replaced by a
+local median) has a median of **21.1 m**, min 8.1 m, max 33.7 m.
+
+The width is centreline-to-centreline. Add roughly the car width (~2 m) for a
+wall-to-wall road width.
+
+![Separation between the left-edge and right-edge laps](track/downtown-width.png)
+
+## 2D reconstruction
+
+Within a run, the local `x/z` coordinates are a fixed offset from the tile
+origin. The tile frames **share one orientation**; only their origins shift.
+So the world position of a point in tile `k` is:
+
+```
+world(x, z) = (x, z) + T[k]
+```
+
+and adjacent tiles are chained by:
+
+```
+T[k+1] = T[k] + p_end(k) - p_start(k+1)
+```
+
+where `p_end(k)` is the last sample of run `k` and `p_start(k+1)` is the first
+sample of run `k+1`.
+
+A full heading-based chain (rotating each tile) drifts to a 3.7 km closure
+gap, so it is not the right model here. The translation-only chain gives:
+
+- **50.4 m closure gap** over a ~3.8 km lap (~1.3 %)
+- bounds `x -88 .. 1191`, `z -367 .. 438` (raw game frame)
+- a clean closed loop once the gap is distributed linearly along the chain
+
+![Reconstructed top-down track](track/downtown-map.png)
+
+The map is drawn in the right-handed view frame `(x, -z)`. The arrows show the
+direction of travel.
+
+## 3D ribbon
+
+The centreline is the midpoint of each aligned run pair, with the width from
+the section above and the elevation from `y`. For the first ribbon:
+
+- resample the centreline by arc length at 5 m spacing
+- replace width outliers outside 8-40 m with a local median, then smooth
+- offset each centreline point left and right by `width/2 + 2 m`
+- connect consecutive cross-sections into quads
+
+The result is 749 quads over 3,748 m. The OBJ uses the view frame
+`(x, y, -z)`, so it loads with the same handedness as the map.
+
+![Ribbon surface](track/downtown-ribbon.png)
+
+## Recording durability
+
+The edge race was almost lost because the replay file was only flushed when the
+match ended. The file looked unchanged at 293,749 bytes while the 560 s race
+was running; leaving the lobby flushed it to 788,083 bytes.
+
+`ReplayFile::packet` now flushes each datagram to disk as it arrives. A crash,
+a hung match or a race that never "ends" can no longer hide or lose the
+recording. `start_match` also logs the replay file name so it is obvious where
+the data is going.
+
+The replay header and records are unchanged:
+
+```
+"SSRACE1\0", u32 version, u32 match_id, u32 player_count,
+player_count * u32 pid,
+then records of u32 time_ms, u32 sender, u16 length, bytes
+```
+
+The raw files stay private and are never served. Only the decoded frames and
+metadata go through the API and the website.
+
+## Files
+
+Committed under `docs/track/`:
+
+| File | What |
+|---|---|
+| `downtown-map.png` | top-down reconstruction in `(x, -z)` |
+| `downtown-width.png` | per-tile left/right separation |
+| `downtown-ribbon.png` | filled ribbon surface |
+| `downtown-centreline.csv` | 188 centreline points: `t_ms, x, y, z, place, extra, width_m` |
+| `downtown-width.csv` | per-tile `seq, place, extra, t_lap1, t_lap2, width_m, long_m, span1_m, span2_m` |
+| `downtown-left.csv` | reconstructed left-edge path: `t_ms, x, y, z, place, extra` |
+| `downtown-right.csv` | reconstructed right-edge path |
+| `downtown-ribbon.obj` | 749-quad ribbon in `(x, y, -z)` |
+
+The raw `match-24.race` is **not** committed. It holds the private race traffic.
+
+## Caveats and next steps
+
+- The driver did not touch the exact wall in every corner, so the width has
+  corner noise. More edge laps would average the driver's line out.
+- The 50.4 m closure comes from translation-only chaining. A least-squares
+  loop closure would tighten it and remove the residual start/finish seam.
+- `y` is flat here; other tracks may carry a real height channel.
+- The tile/cell size is still a guess. The 512 in `replay.rs` is not what
+  these positions use; the chain works from the per-tile origin shifts, not
+  from a fixed wrap size.
+- The next step is the 3D road ribbon with a proper loop closure, then feeding
+  the reconstructed frame into the `/matches/{id}` viewer.
